@@ -24,6 +24,7 @@ pub struct WebSession {
     pub frame_out: std.bytes.Bytes
     pub needs_full_a11y_sync: bool
     pub needs_redraw: bool
+    pub pending_dt_ms: f32
     priv decode_scratch: Vec<hemoui_core.HostEvent>
     priv dedup_cmds: Vec<hemoui_core.HostCmd>
     priv last_cursor: u8
@@ -52,6 +53,7 @@ pub fn WebSession.new(width: f32, height: f32, scale: f32) -> WebSession {
         frame_out: std.bytes.Bytes.with_capacity(4096),
         needs_full_a11y_sync: true,
         needs_redraw: true,
+        pending_dt_ms: 0.0,
         decode_scratch: Vec.with_capacity<hemoui_core.HostEvent>(16),
         dedup_cmds: Vec.with_capacity<hemoui_core.HostCmd>(16),
         last_cursor: CURSOR_DEFAULT,
@@ -114,9 +116,21 @@ pub fn WebSession.push_event_bytes(mut s: WebSession, data: [u8]) -> u64 fails {
         s.needs_full_a11y_sync = true
     }
 
+    let want_reduced_motion = (hdr.flags & BATCH_FLAG_REDUCED_MOTION) != 0u16
+    let want_reduced_transparency = (hdr.flags & BATCH_FLAG_REDUCED_TRANSPARENCY) != 0u16
+    let prefs_changed = want_reduced_motion != s.runtime.reduced_motion
+        || want_reduced_transparency != s.runtime.reduced_transparency
+    if want_reduced_motion != s.runtime.reduced_motion {
+        hemoui_core.UiRuntime.set_reduced_motion(mut s.runtime, want_reduced_motion)
+    }
+    if want_reduced_transparency != s.runtime.reduced_transparency {
+        hemoui_core.UiRuntime.set_reduced_transparency(mut s.runtime, want_reduced_transparency)
+    }
+
     // Drain events in FIFO order without cloning `HttpResponse.body`.
     scratch.reverse()
     let processed: u64 = 0
+    let has_non_tick_event = false
     while (try scratch.pop()).ok() is .Some(ev) {
         match move ev {
             .WindowResized { window, size, scale } => {
@@ -128,25 +142,33 @@ pub fn WebSession.push_event_bytes(mut s: WebSession, data: [u8]) -> u64 fails {
                     mut s.runtime,
                     hemoui_core.HostEvent.WindowResized { window: window, size: size, scale: scale },
                 )
+                has_non_tick_event = true
             },
             .HttpResponse { req_id, status, body } => {
                 s.http_inbox.push(HttpDelivery { req_id: req_id, status: status, body: body })
+                has_non_tick_event = true
             },
             .TimerFired { timer_id } => {
                 s.timer_inbox.push(timer_id)
+                has_non_tick_event = true
+            },
+            .FrameTick { dt_ms } => {
+                let clamped = hemoui_core.clamp_f32(dt_ms, 0.0, hemoui_core.MAX_FRAME_DT_MS)
+                s.pending_dt_ms = hemoui_core.clamp_f32(s.pending_dt_ms + clamped, 0.0, hemoui_core.MAX_FRAME_DT_MS)
             },
             other => {
                 let outcome = hemoui_core.UiRuntime.dispatch_event(mut s.runtime, other)
                 if outcome.fired_shortcut is .Some(sc) {
                     s.last_fired_shortcut = .Some(sc)
                 }
+                has_non_tick_event = true
             },
         }
         processed += 1
     }
 
     s.decode_scratch = scratch
-    if processed > 0 || s.needs_full_a11y_sync {
+    if has_non_tick_event || s.needs_full_a11y_sync || prefs_changed {
         s.needs_redraw = true
     }
     processed
@@ -186,6 +208,10 @@ pub fn WebSession.step(
     mut s: WebSession,
     render_fn: (mut WebSession) -> bool from { render_fn } fails E,
 ) -> u32 fails E {
+    let dt = s.pending_dt_ms
+    s.pending_dt_ms = 0.0
+    let _ = hemoui_core.UiRuntime.advance_motion(mut s.runtime, dt)
+
     let prev_a11y_focus = hemoui_core.UiRuntime.a11y_focus_baseline(s.runtime)
     let mutated = render_fn(mut s)?
     if mutated {
@@ -197,7 +223,7 @@ pub fn WebSession.step(
     let out = std.mem.take(mut s.frame_out)
     let opts = FrameEncodeOptions {
         full_a11y_reset: s.needs_full_a11y_sync,
-        needs_redraw: s.needs_redraw,
+        needs_redraw: hemoui_core.UiRuntime.needs_redraw(s.runtime),
     }
     encode_frame_packet(s.runtime, s.viewport, opts, mut out)
     let written = out.len().to_u32()
@@ -206,6 +232,18 @@ pub fn WebSession.step(
     s.needs_full_a11y_sync = false
     s.needs_redraw = false
     written
+}
+
+/// Deterministic fixed-delta step helper for VM tests and host simulation.
+pub fn WebSession.step_dt(
+    mut s: WebSession,
+    dt_ms: f32,
+    render_fn: (mut WebSession) -> bool from { render_fn } fails E,
+) -> u32 fails E {
+    if dt_ms.is_finite() && dt_ms > 0.0 {
+        s.pending_dt_ms = hemoui_core.clamp_f32(s.pending_dt_ms + dt_ms, 0.0, hemoui_core.MAX_FRAME_DT_MS)
+    }
+    WebSession.step(mut s, render_fn)?
 }
 
 /// Returns the byte length of the latest encoded `FramePacket`.

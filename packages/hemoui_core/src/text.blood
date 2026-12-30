@@ -1,0 +1,472 @@
+namespace hemoui_core
+
+/// Label and text overflow behavior.
+@derive(Copy, Eq, Ord, Hash)
+pub enum TextOverflow {
+    SingleLineClip
+    Ellipsis
+    WordWrap
+}
+
+pub fn TextOverflow.to_u8(m: TextOverflow) -> u8 {
+    match m {
+        .SingleLineClip => 0u8,
+        .Ellipsis => 1u8,
+        .WordWrap => 2u8,
+    }
+}
+
+pub fn TextOverflow.from_u8(v: u8) -> TextOverflow {
+    if v == 1u8 { return .Ellipsis }
+    if v == 2u8 { return .WordWrap }
+    .SingleLineClip
+}
+
+/// Measured wrapped line span `[start..end)` inside a source string (zero heap allocs).
+@derive(Copy, Eq)
+pub struct TextLine {
+    pub start: u64
+    pub end: u64
+    pub width: f32
+    pub append_ellipsis: bool
+}
+
+/// Cached per-node text layout metadata inside `SlabArena`.
+@derive(Copy, Eq)
+pub struct TextCacheMeta {
+    pub valid: bool
+    pub overflow: u8
+    pub max_lines: u16
+    pub font_weight: u16
+    pub mono: bool
+    pub ellip_truncated: bool
+    pub wrap_w: f32
+    pub font_size: f32
+    pub text_hash: u64
+    pub text_len: u64
+    pub ellip_cut: u64
+}
+
+pub fn TextCacheMeta.empty() -> TextCacheMeta {
+    TextCacheMeta {
+        valid: false,
+        overflow: 0u8,
+        max_lines: 0u16,
+        font_weight: 0u16,
+        mono: false,
+        ellip_truncated: false,
+        wrap_w: 0.0,
+        font_size: 0.0,
+        text_hash: 0u64,
+        text_len: 0u64,
+        ellip_cut: 0u64,
+    }
+}
+
+/// Clamps `at` to a valid UTF-8 scalar boundary in `s` (`<= s.len()`).
+pub fn clamp_char_boundary(s: str, at: u64) -> u64 {
+    if at >= s.len() {
+        return s.len()
+    }
+    std.text.floor_char_boundary(s, at)
+}
+
+/// Returns the previous extended grapheme cluster boundary before `at` (`0` if `at == 0`).
+pub fn prev_grapheme_boundary(s: str, at: u64) -> u64 {
+    let c = clamp_char_boundary(s, at)
+    if c == 0u64 {
+        return 0u64
+    }
+    std.text.prev_grapheme(s, c)
+}
+
+/// Returns the next extended grapheme cluster boundary after `at` (`s.len()` if at end).
+pub fn next_grapheme_boundary(s: str, at: u64) -> u64 {
+    let c = clamp_char_boundary(s, at)
+    if c >= s.len() {
+        return s.len()
+    }
+    std.text.next_grapheme(s, c)
+}
+
+/// Inserts `ins` into `s` at `at` (clamped to char boundary), returning `(updated, new_cursor)`.
+pub fn insert_str_at(s: str, at: u64, ins: str) -> (str, u64) {
+    let pos = clamp_char_boundary(s, at)
+    if ins.is_empty() {
+        return (s.clone(), pos)
+    }
+    let b = std.text.Builder.with_capacity(s.len() + ins.len())
+    if pos > 0u64 {
+        b.push_str_range(s, 0u64, pos)
+    }
+    b.push_str(ins)
+    if pos < s.len() {
+        b.push_str_range(s, pos, s.len() - pos)
+    }
+    (b.finish(), pos + ins.len())
+}
+
+/// Deletes byte range `[a..b)` (clamped to char boundaries) from `s`, returning `(updated, cursor)`.
+pub fn delete_byte_range(s: str, a: u64, b: u64) -> (str, u64) {
+    let ca = clamp_char_boundary(s, a)
+    let cb = clamp_char_boundary(s, b)
+    let lo = if ca <= cb { ca } else { cb }
+    let hi = if ca <= cb { cb } else { ca }
+    if lo == hi {
+        return (s.clone(), lo)
+    }
+    let out_b = std.text.Builder.with_capacity(s.len() - (hi - lo))
+    if lo > 0u64 {
+        out_b.push_str_range(s, 0u64, lo)
+    }
+    if hi < s.len() {
+        out_b.push_str_range(s, hi, s.len() - hi)
+    }
+    (out_b.finish(), lo)
+}
+
+/// Replaces byte range `[a..b)` in `s` with `ins`, returning `(updated, new_cursor)`.
+pub fn replace_range_with_str(s: str, a: u64, b: u64, ins: str) -> (str, u64) {
+    let ca = clamp_char_boundary(s, a)
+    let cb = clamp_char_boundary(s, b)
+    let lo = if ca <= cb { ca } else { cb }
+    let hi = if ca <= cb { cb } else { ca }
+    let out_b = std.text.Builder.with_capacity(s.len() - (hi - lo) + ins.len())
+    if lo > 0u64 {
+        out_b.push_str_range(s, 0u64, lo)
+    }
+    if !ins.is_empty() {
+        out_b.push_str(ins)
+    }
+    if hi < s.len() {
+        out_b.push_str_range(s, hi, s.len() - hi)
+    }
+    (out_b.finish(), lo + ins.len())
+}
+
+/// Replaces byte range `[a..b)` in `s` with Unicode scalar `cp`, returning `(updated, new_cursor)`.
+pub fn replace_range_with_char(s: str, a: u64, b: u64, cp: u32) -> (str, u64) {
+    let ca = clamp_char_boundary(s, a)
+    let cb = clamp_char_boundary(s, b)
+    let lo = if ca <= cb { ca } else { cb }
+    let hi = if ca <= cb { cb } else { ca }
+    if cp > 1114111u32 || (cp >= 55296u32 && cp <= 57343u32) {
+        return (s.clone(), lo)
+    }
+    let out_b = std.text.Builder.with_capacity(s.len() - (hi - lo) + 4u64)
+    if lo > 0u64 {
+        out_b.push_str_range(s, 0u64, lo)
+    }
+    let added = out_b.push_scalar(cp)
+    if hi < s.len() {
+        out_b.push_str_range(s, hi, s.len() - hi)
+    }
+    (out_b.finish(), lo + added)
+}
+
+priv fn snap_grapheme_floor_from(text: str, from: u64, pos: u64) -> u64 {
+    let c = clamp_char_boundary(text, pos)
+    if c <= from {
+        return from
+    }
+    let g = from
+    while g < c {
+        let ng = next_grapheme_boundary(text, g)
+        if ng > c {
+            break
+        }
+        g = ng
+    }
+    g
+}
+
+/// Fits `text[from..to]` inside `max_w` with `"..."` using zero-alloc `TextEngine.measure_styled`.
+/// Returns `(cut_end, measured_width, truncated)`.
+pub fn ellipsis_fit_range(
+    text: str,
+    from: u64,
+    to: u64,
+    max_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+) -> (u64, f32, bool) needs { TextEngine } {
+    let sf = clamp_char_boundary(text, from)
+    let st = clamp_char_boundary(text, to)
+    if st <= sf {
+        return (sf, 0.0, false)
+    }
+    let full_w = TextEngine.measure_styled(text[sf..st], font_size, font_weight, mono).w
+    if !max_w.is_finite() || full_w <= max_w + 0.01 {
+        return (st, full_w, false)
+    }
+    let ell_w = TextEngine.measure_styled("...", font_size, font_weight, mono).w
+    if max_w <= 0.0 || ell_w > max_w + 0.01 {
+        return (sf, ell_w, true)
+    }
+
+    let lo = sf
+    let hi = st
+    while lo < hi {
+        let mid = lo + (hi - lo + 1u64) / 2u64
+        let cand = clamp_char_boundary(text, mid)
+        if cand <= lo {
+            let ng = next_grapheme_boundary(text, lo)
+            cand = if ng <= st { ng } else { st }
+        }
+        let pw = if cand > sf {
+            TextEngine.measure_styled(text[sf..cand], font_size, font_weight, mono).w
+        } else {
+            0.0
+        }
+        if pw + ell_w <= max_w + 0.01 {
+            lo = cand
+        } else {
+            let step_down = if cand > sf { clamp_char_boundary(text, cand - 1u64) } else { sf }
+            hi = if step_down < hi { step_down } else { lo }
+        }
+    }
+
+    let g = snap_grapheme_floor_from(text, sf, lo)
+    let final_w = (if g > sf { TextEngine.measure_styled(text[sf..g], font_size, font_weight, mono).w } else { 0.0 }) + ell_w
+    (g, final_w, true)
+}
+
+/// Computes the largest grapheme-safe prefix byte length of `text` fitting with `"..."` in `max_w`.
+pub fn ellipsis_fit_end(
+    text: str,
+    max_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+) -> (u64, bool) needs { TextEngine } {
+    let (cut, _, truncated) = ellipsis_fit_range(text, 0u64, text.len(), max_w, font_size, font_weight, mono)
+    (cut, truncated)
+}
+
+/// Formats `text` truncated with `"..."` into a `str` using `scratch`.
+pub fn truncate_ellipsis(
+    text: str,
+    max_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+    mut scratch: std.text.Builder,
+) -> str needs { TextEngine } {
+    let (cut, truncated) = ellipsis_fit_end(text, max_w, font_size, font_weight, mono)
+    if !truncated {
+        return text.clone()
+    }
+    scratch.clear()
+    if cut > 0u64 {
+        scratch.push_str_range(text, 0u64, cut)
+    }
+    scratch.push_str("...")
+    scratch.to_str()
+}
+
+/// Populates `scratch` with `text[start..end]` and optional `"..."` suffix (zero heap allocs once warm).
+pub fn format_span_into(
+    text: str,
+    start: u64,
+    end: u64,
+    append_ellipsis: bool,
+    mut scratch: std.text.Builder,
+) {
+    let sf = clamp_char_boundary(text, start)
+    let st = clamp_char_boundary(text, end)
+    scratch.clear()
+    if st > sf {
+        scratch.push_str_range(text, sf, st - sf)
+    }
+    if append_ellipsis {
+        scratch.push_str("...")
+    }
+}
+
+priv fn is_ws_at(s: str, at: u64) -> bool {
+    if at >= s.len() || !std.text.is_char_boundary(s, at) {
+        return false
+    }
+    let dec = std.text.decode_char(s, at)
+    std.text.is_whitespace(dec.c)
+}
+
+priv fn find_max_fit_grapheme(
+    text: str,
+    line_start: u64,
+    seg_end: u64,
+    max_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+) -> u64 needs { TextEngine } {
+    let first_g = next_grapheme_boundary(text, line_start)
+    if first_g >= seg_end {
+        return seg_end
+    }
+    let lo = line_start
+    let hi = seg_end
+    while lo < hi {
+        let mid = lo + (hi - lo + 1u64) / 2u64
+        let cand = clamp_char_boundary(text, mid)
+        if cand <= lo {
+            let ng = next_grapheme_boundary(text, lo)
+            cand = if ng <= seg_end { ng } else { seg_end }
+        }
+        let w = if cand > line_start {
+            TextEngine.measure_styled(text[line_start..cand], font_size, font_weight, mono).w
+        } else {
+            0.0
+        }
+        if w <= max_w + 0.01 {
+            lo = cand
+        } else {
+            let step_down = if cand > line_start { clamp_char_boundary(text, cand - 1u64) } else { line_start }
+            hi = if step_down < hi { step_down } else { lo }
+        }
+    }
+    let g = snap_grapheme_floor_from(text, line_start, lo)
+    if g < first_g { first_g } else { g }
+}
+
+/// Greedy Unicode-safe word wrap into reusable `lines` using `TextEngine.measure_styled` (zero allocs).
+pub fn layout_wrapped_lines(
+    text: str,
+    max_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+    max_lines: u16,
+    mut lines: Vec<TextLine>,
+) needs { TextEngine } {
+    lines.clear()
+    let n = text.len()
+    if n == 0u64 {
+        lines.push(TextLine { start: 0u64, end: 0u64, width: 0.0, append_ellipsis: false })
+        return
+    }
+
+    let eff_w = if max_w.is_finite() && max_w > 0.0 { max_w } else { 1000000.0 }
+    let cap = max_lines.to_u64()
+    let pos: u64 = 0u64
+    let done = false
+
+    while !done {
+        let seg_start = pos
+        let nl_pos = seg_start
+        while nl_pos < n && text.byte(nl_pos) != '\n' {
+            nl_pos += 1u64
+        }
+        let has_more_hard = nl_pos < n
+        let seg_end = if nl_pos > seg_start && text.byte(nl_pos - 1u64) == '\r' {
+            nl_pos - 1u64
+        } else {
+            nl_pos
+        }
+
+        if seg_start == seg_end {
+            if cap > 0u64 && lines.len() + 1u64 >= cap && has_more_hard {
+                let ell_w = TextEngine.measure_styled("...", font_size, font_weight, mono).w
+                lines.push(TextLine { start: seg_start, end: seg_start, width: ell_w, append_ellipsis: true })
+                return
+            }
+            lines.push(TextLine { start: seg_start, end: seg_start, width: 0.0, append_ellipsis: false })
+        } else {
+            let line_start = seg_start
+            while line_start < seg_end {
+                if cap > 0u64 && lines.len() + 1u64 >= cap {
+                    let rem_w = TextEngine.measure_styled(text[line_start..seg_end], font_size, font_weight, mono).w
+                    if !has_more_hard && rem_w <= eff_w + 0.01 {
+                        lines.push(TextLine {
+                            start: line_start,
+                            end: seg_end,
+                            width: rem_w,
+                            append_ellipsis: false,
+                        })
+                    } else {
+                        let (cut_end, w_ell, _) = ellipsis_fit_range(text, line_start, seg_end, eff_w, font_size, font_weight, mono)
+                        lines.push(TextLine {
+                            start: line_start,
+                            end: cut_end,
+                            width: w_ell,
+                            append_ellipsis: true,
+                        })
+                    }
+                    return
+                }
+
+                let full_w = TextEngine.measure_styled(text[line_start..seg_end], font_size, font_weight, mono).w
+                if full_w <= eff_w + 0.01 {
+                    lines.push(TextLine {
+                        start: line_start,
+                        end: seg_end,
+                        width: full_w,
+                        append_ellipsis: false,
+                    })
+                    line_start = seg_end
+                } else {
+                    let fit_end = find_max_fit_grapheme(text, line_start, seg_end, eff_w, font_size, font_weight, mono)
+                    let line_end = fit_end
+                    let next_start = fit_end
+
+                    if fit_end < seg_end && is_ws_at(text, fit_end) {
+                        // Exact break right at whitespace following fit_end
+                        let ws_next = next_grapheme_boundary(text, fit_end)
+                        while ws_next < seg_end && is_ws_at(text, ws_next) {
+                            ws_next = next_grapheme_boundary(text, ws_next)
+                        }
+                        next_start = ws_next
+                    } else {
+                        // Find last whitespace run inside (line_start..fit_end)
+                        let g = line_start
+                        let last_ws_start: Option<u64> = .None
+                        let last_ws_end: u64 = line_start
+                        while g < fit_end {
+                            let ng = next_grapheme_boundary(text, g)
+                            if is_ws_at(text, g) {
+                                if last_ws_start.is_none() || g != last_ws_end {
+                                    last_ws_start = .Some(g)
+                                }
+                                last_ws_end = ng
+                            }
+                            g = ng
+                        }
+                        if last_ws_start is .Some(ws_s) {
+                            if ws_s > line_start {
+                                line_end = ws_s
+                                next_start = last_ws_end
+                            }
+                        }
+                    }
+
+                    // Guarantee strict forward progress on every wrapped line
+                    if next_start <= line_start {
+                        let fg = next_grapheme_boundary(text, line_start)
+                        line_end = if fg <= seg_end { fg } else { seg_end }
+                        next_start = line_end
+                    }
+
+                    let lw = if line_end > line_start {
+                        TextEngine.measure_styled(text[line_start..line_end], font_size, font_weight, mono).w
+                    } else {
+                        0.0
+                    }
+                    lines.push(TextLine {
+                        start: line_start,
+                        end: line_end,
+                        width: lw,
+                        append_ellipsis: false,
+                    })
+                    line_start = next_start
+                }
+            }
+        }
+
+        if has_more_hard {
+            pos = nl_pos + 1u64
+        } else {
+            done = true
+        }
+    }
+}

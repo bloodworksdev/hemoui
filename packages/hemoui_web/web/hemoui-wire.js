@@ -7,8 +7,12 @@ export const MAX_PATH_CMDS_PER_OP = 4096;
 export const MAX_PATH_CMDS_TOTAL = 65536;
 export const MAX_IMAGE_DIM = 4096;
 export const MAX_IMAGE_BYTES = 4194304;
+export const MAX_FRAME_DT_MS = 250.0;
+export const MAX_BACKDROP_BLUR = 64.0;
 
 export const BATCH_FLAG_RESYNC_A11Y = 1;
+export const BATCH_FLAG_REDUCED_MOTION = 2;
+export const BATCH_FLAG_REDUCED_TRANSPARENCY = 4;
 
 export const FRAME_FLAG_FULL_A11Y_RESET = 1;
 export const FRAME_FLAG_IME_ACTIVE = 2;
@@ -27,6 +31,7 @@ export const EV_IME_COMMIT = 7;
 export const EV_IME_CANCEL = 8;
 export const EV_HTTP_RESPONSE = 9;
 export const EV_TIMER_FIRED = 10;
+export const EV_FRAME_TICK = 11;
 
 export const BTN_LEFT = 0;
 export const BTN_RIGHT = 1;
@@ -55,6 +60,9 @@ export const OP_POP_CLIP = 4;
 export const OP_DRAW_TEXT = 5;
 export const OP_DRAW_PATH = 6;
 export const OP_DRAW_IMAGE = 7;
+export const OP_FILL_GRADIENT_RECT = 8;
+export const OP_TOP_HIGHLIGHT = 9;
+export const OP_BACKDROP_BLUR = 10;
 
 export const PATH_MOVE_TO = 0;
 export const PATH_LINE_TO = 1;
@@ -379,6 +387,10 @@ export function encodeEventBatch(events, flags = 0) {
         w.u8(EV_TIMER_FIRED);
         w.u64(ev.timerId);
         break;
+      case EV_FRAME_TICK:
+        w.u8(EV_FRAME_TICK);
+        w.f32(ev.dtMs ?? 0);
+        break;
       default:
         throw new Error(`Unknown HemoUI wire event type: ${ev.type}`);
     }
@@ -558,6 +570,45 @@ export function decodeFramePacket(bytes) {
           throw new RangeError(`Invalid HemoUI DrawImage opacity (${opacity})`);
         }
         renderOps[i] = { tag, rect, image, radius, opacity };
+        break;
+      }
+      case OP_FILL_GRADIENT_RECT: {
+        const rect = r.rect();
+        const colorStart = r.color();
+        const colorEnd = r.color();
+        const angleDeg = r.f32();
+        const radius = r.f32();
+        if (!(radius >= 0)) {
+          throw new RangeError(`Invalid HemoUI FillGradientRect radius (${radius})`);
+        }
+        renderOps[i] = { tag, rect, colorStart, colorEnd, angleDeg, radius };
+        break;
+      }
+      case OP_TOP_HIGHLIGHT: {
+        const rect = r.rect();
+        const color = r.color();
+        const radius = r.f32();
+        if (!(radius >= 0)) {
+          throw new RangeError(`Invalid HemoUI TopHighlight radius (${radius})`);
+        }
+        renderOps[i] = { tag, rect, color, radius };
+        break;
+      }
+      case OP_BACKDROP_BLUR: {
+        const rect = r.rect();
+        const radius = r.f32();
+        if (!(radius >= 0)) {
+          throw new RangeError(`Invalid HemoUI BackdropBlur radius (${radius})`);
+        }
+        const blur = r.f32();
+        if (!(blur >= 0)) {
+          throw new RangeError(`Invalid HemoUI BackdropBlur blur (${blur})`);
+        }
+        if (blur > MAX_BACKDROP_BLUR) {
+          throw new RangeError(`HemoUI BackdropBlur blur exceeds limit (${blur} > ${MAX_BACKDROP_BLUR})`);
+        }
+        const tint = r.color();
+        renderOps[i] = { tag, rect, radius, blur, tint };
         break;
       }
       default:

@@ -9,6 +9,7 @@ Package {
     ffi: Ffi {
         symbols: [
             "hemoui_measure_text"
+            "hemoui_measure_text_styled"
             "ui_init"
             "ui_push_events"
             "ui_step"

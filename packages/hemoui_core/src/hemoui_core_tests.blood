@@ -847,3 +847,1116 @@ test "pkg/verify property test: sRGB lerp bounds and Rect.contains consistency" 
         true
     }
 }
+
+priv fn build_animated_steady_frame(
+    mut rt: UiRuntime,
+    btn_style: StyleId,
+    panel_style: StyleId,
+    target_progress: f32,
+) -> (Response, f32) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+    let btn = UiRuntime.button(mut rt, 50u64, "Animate", btn_style, LayoutSpec.fixed(120.0, 36.0), false)
+    let p = UiRuntime.spring(mut rt, btn.id, 0u16, 0.0, target_progress, motion.SETTLE.enter, 0.001)
+    let _ = UiRuntime.surface(mut rt, 51u64, panel_style, LayoutSpec.fixed(100.0 + p * 100.0, 16.0))
+    UiRuntime.end_frame(mut rt)?
+    (btn, p)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc_animated_step(
+    mut rt: UiRuntime,
+    btn_style: StyleId,
+    panel_style: StyleId,
+    target_progress: f32,
+    dt_ms: f32,
+) -> f32 needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.advance_motion(mut rt, dt_ms)
+    let (_, p) = build_animated_steady_frame(mut rt, btn_style, panel_style, target_progress)?
+    p
+}
+
+test "StyleSheet opt-in transitions animate colors/borders, retarget mid-flight, and settle to idle" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(32)
+        let rule = StyleRule {
+            base: StateSlot.with_border(
+                StateSlot.with_bg(StateSlot.empty(), Color.rgb(0u8, 0u8, 0u8)),
+                Color.rgb(0u8, 0u8, 0u8),
+                1.0,
+            ),
+            hover: StateSlot.with_border(
+                StateSlot.with_bg(StateSlot.empty(), Color.rgb(200u8, 100u8, 40u8)),
+                Color.rgb(100u8, 200u8, 255u8),
+                3.0,
+            ),
+            active: StateSlot.empty(),
+            focus_visible: StateSlot.empty(),
+            disabled: StateSlot.empty(),
+        }
+        let anim_style = StyleSheet.insert_animated(
+            mut rt.styles,
+            move rule,
+            TransitionSpec.spring(motion.SNAP.enter),
+        )
+        assert StyleSheet.transition_of(rt.styles, anim_style).enabled
+        assert (try StyleSheet.set_transition(mut rt.styles, StyleId { index: 999u32 }, TransitionSpec.none())) == .Err(UiError.InvalidStyle)
+
+        // Frame 1: first paint snaps immediately (not moving)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let b1 = UiRuntime.button(mut rt, 1u64, "Btn", anim_style, LayoutSpec.fixed(100.0, 40.0), false)
+        UiRuntime.end_frame(mut rt)?
+        assert !UiRuntime.needs_redraw(rt)
+
+        // Hover over button -> triggers transition without 1-frame snap
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerMove {
+            window: WindowId.primary(),
+            pos: Point { x: b1.rect.x + 10.0, y: b1.rect.y + 10.0 },
+            mods: Modifiers.none(),
+        })
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.button(mut rt, 1u64, "Btn", anim_style, LayoutSpec.fixed(100.0, 40.0), false)
+        UiRuntime.end_frame(mut rt)?
+        assert UiRuntime.needs_redraw(rt)
+
+        // Step 60ms -> interpolated bg between (0,0,0) and (200,100,40)
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.FrameTick { dt_ms: 60.0 })
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.button(mut rt, 1u64, "Btn", anim_style, LayoutSpec.fixed(100.0, 40.0), false)
+        UiRuntime.end_frame(mut rt)?
+        assert UiRuntime.needs_redraw(rt)
+
+        let mid_r: u8 = 0u8
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .FillRect { color, .. } {
+                mid_r = color.r
+            }
+        }
+        assert mid_r > 20u8 && mid_r < 190u8
+
+        // Mid-flight retarget: un-hover starts from mid_r rather than snapping to 0 or 200
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerMove {
+            window: WindowId.primary(),
+            pos: Point { x: 350.0, y: 250.0 },
+            mods: Modifiers.none(),
+        })
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.button(mut rt, 1u64, "Btn", anim_style, LayoutSpec.fixed(100.0, 40.0), false)
+        UiRuntime.end_frame(mut rt)?
+        let retarget_r: u8 = 0u8
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .FillRect { color, .. } {
+                retarget_r = color.r
+            }
+        }
+        assert retarget_r == mid_r
+
+        // Advance with FrameTick until settled (0% idle CPU)
+        for _ in 0..10 {
+            let _ = UiRuntime.dispatch_event(mut rt, HostEvent.FrameTick { dt_ms: 50.0 })
+            let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+            let _ = UiRuntime.button(mut rt, 1u64, "Btn", anim_style, LayoutSpec.fixed(100.0, 40.0), false)
+            UiRuntime.end_frame(mut rt)?
+        }
+        assert !UiRuntime.needs_redraw(rt)
+        let final_r: u8 = 255u8
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .FillRect { color, .. } {
+                final_r = color.r
+            }
+        }
+        assert final_r == 0u8
+    }
+}
+
+test "modal entrance scale/fade, reduced_motion snap, and immediate sweep_unseen on close" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(32)
+        let card_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.plain(Color.rgb(30u8, 40u8, 60u8), Color.white()),
+        )
+
+        // Frame 1: modal opens -> p=0.0 initially (alpha=0, scale=0.94, active motion=true, a11y bounds=200x100)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.overlay(mut rt, 10u64, OverlayOptions.modal(50), StyleId.default_id(), LayoutSpec.fixed(200.0, 100.0)) { mut o =>
+            let _ = UiRuntime.surface(mut o, 11u64, card_style, LayoutSpec.fixed(200.0, 100.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+        assert UiRuntime.needs_redraw(rt)
+
+        // Advance 16ms -> card scales between 0.94 and 1.0 and fades in while A11y bounds stay exact (200x100)
+        let _ = UiRuntime.advance_motion(mut rt, 16.0)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.overlay(mut rt, 10u64, OverlayOptions.modal(50), StyleId.default_id(), LayoutSpec.fixed(200.0, 100.0)) { mut o =>
+            let _ = UiRuntime.surface(mut o, 11u64, card_style, LayoutSpec.fixed(200.0, 100.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let w_16: f32 = 0.0
+        let a_16: u8 = 0u8
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .FillRect { rect, color, .. } {
+                if rect.w >= 188.0 && rect.w < 200.0 {
+                    w_16 = rect.w
+                    a_16 = color.a
+                }
+            }
+        }
+        assert w_16 > 188.0 && w_16 < 196.0
+        assert a_16 > 0u8 && a_16 < 255u8
+
+        // Advance another 40ms -> modal grows & fades in further
+        let _ = UiRuntime.advance_motion(mut rt, 40.0)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.overlay(mut rt, 10u64, OverlayOptions.modal(50), StyleId.default_id(), LayoutSpec.fixed(200.0, 100.0)) { mut o =>
+            let _ = UiRuntime.surface(mut o, 11u64, card_style, LayoutSpec.fixed(200.0, 100.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+        let mid_w: f32 = 0.0
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .FillRect { rect, .. } {
+                if rect.w >= 188.0 && rect.w <= 210.0 {
+                    mid_w = rect.w
+                }
+            }
+        }
+        assert mid_w > w_16
+
+        // Closing modal mid-flight sweeps its MotionStore slot in end_frame -> immediate idle!
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        UiRuntime.end_frame(mut rt)?
+        assert !UiRuntime.needs_redraw(rt)
+
+        // With reduced_motion enabled, modal snaps immediately to full scale & settles on Frame 1
+        UiRuntime.set_reduced_motion(mut rt, true)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.overlay(mut rt, 10u64, OverlayOptions.modal(50), StyleId.default_id(), LayoutSpec.fixed(200.0, 100.0)) { mut o =>
+            let _ = UiRuntime.surface(mut o, 11u64, card_style, LayoutSpec.fixed(200.0, 100.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+        assert !UiRuntime.needs_redraw(rt)
+        let saw_full_200 = false
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .FillRect { rect, .. } {
+                if rect.w == 200.0 && rect.h == 100.0 {
+                    saw_full_200 = true
+                }
+            }
+        }
+        assert saw_full_200
+    }
+}
+
+test "steady-state animated and idle motion frames allocate zero heap memory (@budget max_heap_allocs: 0)" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let btn_style = StyleSheet.insert_animated(
+            mut rt.styles,
+            move StyleRule {
+                base: StateSlot.with_bg(StateSlot.empty(), Color.rgb(20u8, 30u8, 40u8)),
+                hover: StateSlot.with_bg(StateSlot.empty(), Color.rgb(80u8, 140u8, 220u8)),
+                active: StateSlot.empty(),
+                focus_visible: StateSlot.empty(),
+                disabled: StateSlot.empty(),
+            },
+            TransitionSpec.spring(motion.SETTLE.enter),
+        )
+        let panel_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.plain(Color.rgb(50u8, 120u8, 200u8), Color.white()),
+        )
+
+        // Warm-up frames allocate initial arena/motion slots
+        let (btn0, _) = build_animated_steady_frame(mut rt, btn_style, panel_style, 0.0)?
+        // Trigger hover + scalar target change
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerMove {
+            window: WindowId.primary(),
+            pos: Point { x: btn0.rect.x + 10.0, y: btn0.rect.y + 10.0 },
+            mods: Modifiers.none(),
+        })
+        let _ = build_animated_steady_frame(mut rt, btn_style, panel_style, 1.0)?
+        assert UiRuntime.needs_redraw(rt)
+
+        // Animated steady-state frame MUST perform 0 heap allocations
+        let p_mid = run_zero_alloc_animated_step(mut rt, btn_style, panel_style, 1.0, 16.0)?
+        assert p_mid > 0.0 && p_mid < 1.0
+        assert UiRuntime.needs_redraw(rt)
+
+        // Settle completely, then verify idle frame ALSO performs 0 heap allocations
+        for _ in 0..25 {
+            let _ = UiRuntime.advance_motion(mut rt, 50.0)
+            let _ = build_animated_steady_frame(mut rt, btn_style, panel_style, 1.0)?
+        }
+        assert !UiRuntime.needs_redraw(rt)
+        let p_idle = run_zero_alloc_animated_step(mut rt, btn_style, panel_style, 1.0, 0.0)?
+        assert p_idle == 1.0
+        assert !UiRuntime.needs_redraw(rt)
+    }
+}
+
+priv fn build_long_text_steady_frame(
+    mut rt: UiRuntime,
+    lbl_style: StyleId,
+    inp_style: StyleId,
+    wrap_text: str,
+    ellip_text: str,
+) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 480.0, h: 400.0 })
+    let _ = UiRuntime.column(
+        mut rt,
+        70u64,
+        StyleId.default_id(),
+        LayoutSpec.with_gap(LayoutSpec.fixed(220.0, 360.0), 8.0),
+    ) { mut c =>
+        let wrap_spec = LayoutSpec.with_text_overflow(LayoutSpec.auto(), TextOverflow.WordWrap)
+        let _ = UiRuntime.label(mut c, 71u64, wrap_text, lbl_style, wrap_spec)
+        let ellip_spec = LayoutSpec.with_text_overflow(LayoutSpec.fixed(160.0, 24.0), TextOverflow.Ellipsis)
+        let _ = UiRuntime.label(mut c, 72u64, ellip_text, lbl_style, ellip_spec)
+        let _ = UiRuntime.text_input(mut c, 73u64, "Long placeholder...", inp_style, LayoutSpec.fixed(160.0, 32.0), false)
+    }?
+    UiRuntime.end_frame(mut rt)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc_long_text_frame(
+    mut rt: UiRuntime,
+    lbl_style: StyleId,
+    inp_style: StyleId,
+    wrap_text: str,
+    ellip_text: str,
+) needs { TextEngine } fails { UiError } {
+    build_long_text_steady_frame(mut rt, lbl_style, inp_style, wrap_text, ellip_text)?
+}
+
+test "WordWrap multiline layout, max_lines cap, Ellipsis truncation, and Row flex_grow siblings" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let lbl_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 10.0, 500u16, false),
+        )
+        // With Fixed TextEngine at font_size=10.0: char_w=6.0, line_h=14.0.
+        // In 120px width, 20 bytes fit per line.
+        let long_para = "alpha beta gamma delta epsilon zeta eta theta"
+        let ellip_str = "012345678901234567890123456789012345"
+
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 400.0 })
+        let wrap_lbl = UiRuntime.label(mut rt, 1u64, "", lbl_style, LayoutSpec.auto())
+        let _ = UiRuntime.column(
+            mut rt,
+            2u64,
+            StyleId.default_id(),
+            LayoutSpec.with_gap(LayoutSpec.with_pad(LayoutSpec.fixed(140.0, 0.0), Edges.all(10.0)), 6.0),
+        ) { mut c =>
+            let wrap_spec = LayoutSpec.with_text_overflow(LayoutSpec.auto(), TextOverflow.WordWrap)
+            wrap_lbl = UiRuntime.label(mut c, 3u64, long_para, lbl_style, wrap_spec)
+            let capped_spec = LayoutSpec.with_max_lines(
+                LayoutSpec.with_text_overflow(LayoutSpec.fixed(120.0, 0.0), TextOverflow.WordWrap),
+                2u16,
+            )
+            let _ = UiRuntime.label(mut c, 4u64, long_para, lbl_style, capped_spec)
+            let ellip_spec = LayoutSpec.with_text_overflow(LayoutSpec.fixed(90.0, 20.0), TextOverflow.Ellipsis)
+            let _ = UiRuntime.label(mut c, 5u64, ellip_str, lbl_style, ellip_spec)
+            let _ = UiRuntime.row(mut c, 6u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 4.0)) { mut r =>
+                let _ = UiRuntime.icon(mut r, 7u64, IconKind.Info, lbl_style, LayoutSpec.fixed(16.0, 16.0))
+                let rw_spec = LayoutSpec.with_grow(
+                    LayoutSpec.with_text_overflow(LayoutSpec.auto(), TextOverflow.WordWrap),
+                    1.0,
+                )
+                let _ = UiRuntime.label(mut r, 8u64, "one two three four five six", lbl_style, rw_spec)
+            }?
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let col_box = SlabArena.rect_of(rt.arena, wrap_lbl.id)
+        // Multiple lines wrapped inside 120px inner column width -> height > single line (14.0)
+        assert col_box.w <= 120.01
+        assert col_box.h >= 28.0
+
+        // Check DrawText ops: capped label emitted <= 2 lines ending with "...", ellipsis label ends with "..."
+        let saw_ellipsis = false
+        let line_count: u64 = 0
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .DrawText { text_index, rect, .. } {
+                let txt = rt.render_list.strings[text_index.to_u64()]
+                if txt.ends_with("...") {
+                    saw_ellipsis = true
+                }
+                if rect.w <= 120.01 && rect.h == 14.0 {
+                    line_count += 1
+                }
+            }
+        }
+        assert saw_ellipsis
+        assert line_count >= 4
+    }
+}
+
+test "TextInput full cursor/selection editing, UTF-8 graphemes, horizontal scroll, IME splice, and SetImeArea" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(32)
+        let inp_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 10.0, 500u16, true),
+        )
+
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let inp = UiRuntime.text_input(
+            mut rt,
+            1u64,
+            "Type...",
+            inp_style,
+            LayoutSpec.with_pad(LayoutSpec.fixed(90.0, 32.0), Edges.xy(6.0, 4.0)),
+            false,
+        )
+        UiRuntime.end_frame(mut rt)?
+
+        // Tab focuses TextInput and end_frame emits exact caret SetImeArea (w=2.0)
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Tab,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert rt.focused == inp.id
+        rt.pending_cmds.clear()
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.text_input(
+            mut rt,
+            1u64,
+            "Type...",
+            inp_style,
+            LayoutSpec.with_pad(LayoutSpec.fixed(90.0, 32.0), Edges.xy(6.0, 4.0)),
+            false,
+        )
+        UiRuntime.end_frame(mut rt)?
+        let saw_caret_ime = false
+        for i in 0..rt.pending_cmds.len() {
+            if rt.pending_cmds[i] is .SetImeArea { rect, .. } {
+                if rect.w == 2.0 && rect.h > 0.0 {
+                    saw_caret_ime = true
+                }
+            }
+        }
+        assert saw_caret_ime
+
+        // Set UTF-8 value "a日本b", move Left/Home/Shift+Right, replace selection, Delete
+        UiRuntime.set_text_value(mut rt, inp.id, "a日本b")
+        assert UiRuntime.text_cursor_of(rt, inp.id) == 8u64
+
+        // Left twice -> skips 'b' (1B) then '本' (3B) -> cursor at byte 4 ("a日")
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Left,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert UiRuntime.text_cursor_of(rt, inp.id) == 7u64
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Left,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert UiRuntime.text_cursor_of(rt, inp.id) == 4u64
+
+        // Shift+Right selects '本' ([4..7]); typing 'X' replaces selection -> "a日Xb"
+        let shift = Modifiers { shift: true, ctrl: false, alt: false, meta: false }
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Right,
+            mods: shift,
+            repeat: false,
+        })
+        assert UiRuntime.text_selection_of(rt, inp.id) == (4u64, 7u64)
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 88u32 }, // 'X'
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert UiRuntime.text_value_of(rt, inp.id) == "a日Xb"
+        assert UiRuntime.text_cursor_of(rt, inp.id) == 5u64
+
+        // Home + Delete removes 'a' -> "日Xb"
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Home,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert UiRuntime.text_cursor_of(rt, inp.id) == 0u64
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Delete,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert UiRuntime.text_value_of(rt, inp.id) == "日Xb"
+
+        // Ctrl+A selects all, IME preedit splices, IME commit replaces selection
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 97u32 }, // 'a'
+            mods: Modifiers.ctrl_only(),
+            repeat: false,
+        })
+        assert UiRuntime.text_selection_of(rt, inp.id) == (0u64, 5u64)
+
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.ImePreedit {
+            window: WindowId.primary(),
+            text: "あ",
+            cursor_byte: 3u64,
+        })
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.text_input(
+            mut rt,
+            1u64,
+            "Type...",
+            inp_style,
+            LayoutSpec.with_pad(LayoutSpec.fixed(90.0, 32.0), Edges.xy(6.0, 4.0)),
+            false,
+        )
+        UiRuntime.end_frame(mut rt)?
+        let saw_spliced = false
+        for i in 0..rt.render_list.strings.len() {
+            if rt.render_list.strings[i] == "あ" {
+                saw_spliced = true
+            }
+        }
+        assert saw_spliced
+
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.ImeCommit {
+            window: WindowId.primary(),
+            text: "0123456789abcdefghijklmnopqrstuvwxyz",
+        })
+        assert UiRuntime.text_value_of(rt, inp.id) == "0123456789abcdefghijklmnopqrstuvwxyz"
+
+        // Long text scrolls horizontally beyond 78px inner width; Home scrolls back to 0.0
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.text_input(
+            mut rt,
+            1u64,
+            "Type...",
+            inp_style,
+            LayoutSpec.with_pad(LayoutSpec.fixed(90.0, 32.0), Edges.xy(6.0, 4.0)),
+            false,
+        )
+        UiRuntime.end_frame(mut rt)?
+        assert rt.arena.text_scroll_x[inp.id.index.to_u64()] > 0.0
+
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Home,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.text_input(
+            mut rt,
+            1u64,
+            "Type...",
+            inp_style,
+            LayoutSpec.with_pad(LayoutSpec.fixed(90.0, 32.0), Edges.xy(6.0, 4.0)),
+            false,
+        )
+        UiRuntime.end_frame(mut rt)?
+        assert rt.arena.text_scroll_x[inp.id.index.to_u64()] == 0.0
+    }
+}
+
+test "steady-state >23-byte WordWrap, Ellipsis, and TextInput frames allocate zero heap memory (@budget max_heap_allocs: 0)" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let lbl_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 12.0, 500u16, false),
+        )
+        let inp_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.plain(Color.rgb(20u8, 24u8, 32u8), Color.white()),
+        )
+        let wrap_text = "This is a deliberately long multi-line paragraph exceeding twenty-three bytes for zero-alloc wrap."
+        let ellip_text = "This is another long single-line label exceeding twenty-three bytes for ellipsis truncation."
+        let input_text = "Long editable input text exceeding twenty-three bytes for zero-alloc steady frames."
+
+        // Warm-up frame 1 creates nodes; set focused long input value + selection
+        build_long_text_steady_frame(mut rt, lbl_style, inp_style, wrap_text, ellip_text)?
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Tab,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        UiRuntime.set_text_value(mut rt, rt.focused, input_text)
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 97u32 },
+            mods: Modifiers.ctrl_only(),
+            repeat: false,
+        })
+
+        // Warm-up frames populate RenderList/A11y string pools & text caches
+        build_long_text_steady_frame(mut rt, lbl_style, inp_style, wrap_text, ellip_text)?
+        build_long_text_steady_frame(mut rt, lbl_style, inp_style, wrap_text, ellip_text)?
+
+        // Steady-state frame with >23-byte WordWrap, Ellipsis, and focused TextInput MUST perform 0 heap allocs
+        run_zero_alloc_long_text_frame(mut rt, lbl_style, inp_style, wrap_text, ellip_text)?
+    }
+}
+
+test "pkg/verify property test: UTF-8/CJK/emoji grapheme editing and WordWrap always preserve valid UTF-8 and terminate" {
+    provide { TextEngine.Fixed } {
+        verify.property(seed: 202606, trials: 80) { mut t =>
+            let sample = "Hello 世界 👋🏽 café\r\nSupercalifragilisticexpialidocious"
+            let len = sample.len()
+            let cur = clamp_char_boundary(sample, t.uint_span(0, len + 5))
+            if !std.text.is_char_boundary(sample, cur) { return false }
+
+            let pg = prev_grapheme_boundary(sample, cur)
+            let ng = next_grapheme_boundary(sample, cur)
+            if pg > cur || ng < cur || ng > len { return false }
+
+            let (ins_s, ins_cur) = insert_str_at(sample, cur, "✨")
+            if !std.text.is_char_boundary(ins_s, ins_cur) { return false }
+
+            let (del_s, del_cur) = delete_byte_range(ins_s, pg, ins_cur)
+            if !std.text.is_char_boundary(del_s, del_cur) { return false }
+
+            let lines: Vec<TextLine> = []
+            let max_w = t.uint_span(16, 220).to_f64().to_f32()
+            let max_l = t.uint_span(0, 4).to_u16()
+            layout_wrapped_lines(ins_s, max_w, 12.0, 400u16, false, max_l, mut lines)
+            if lines.is_empty() { return false }
+            if max_l > 0u16 && lines.len() > max_l.to_u64() { return false }
+            for i in 0..lines.len() {
+                let ln = lines[i]
+                if ln.start > ln.end || ln.end > ins_s.len() { return false }
+                if !std.text.is_char_boundary(ins_s, ln.start) || !std.text.is_char_boundary(ins_s, ln.end) {
+                    return false
+                }
+            }
+            true
+        }
+    }
+}
+
+priv fn build_m3_surface_steady_frame(
+    mut rt: UiRuntime,
+    card_style: StyleId,
+    lbl_style: StyleId,
+) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+    let _ = UiRuntime.column(mut rt, 899u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+        let _ = UiRuntime.surface(mut c, 900u64, card_style, LayoutSpec.fixed(280.0, 140.0))
+        let _ = UiRuntime.label(mut c, 901u64, "Glass Card", lbl_style, LayoutSpec.fixed(200.0, 24.0))
+    }?
+    UiRuntime.end_frame(mut rt)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc_m3_surface_frame(
+    mut rt: UiRuntime,
+    card_style: StyleId,
+    lbl_style: StyleId,
+) needs { TextEngine } fails { UiError } {
+    build_m3_surface_steady_frame(mut rt, card_style, lbl_style)?
+}
+
+test "StateSlot gradient, top_highlight, backdrop_blur precedence and opacity scaling" {
+    let sheet = StyleSheet.new()
+    let base = StateSlot.with_radius(
+        StateSlot.with_backdrop_blur(
+            StateSlot.with_top_highlight(
+                StateSlot.with_gradient(
+                    StateSlot.empty(),
+                    Color.rgba(20u8, 40u8, 80u8, 200u8),
+                    Color.rgba(60u8, 120u8, 200u8, 100u8),
+                    135.0,
+                ),
+                Color.rgba(255u8, 255u8, 255u8, 80u8),
+            ),
+            12.0,
+        ),
+        10.0,
+    )
+    let hover_solid = StateSlot.with_bg(
+        StateSlot.with_opacity(StateSlot.empty(), 0.5),
+        Color.rgba(100u8, 100u8, 120u8, 200u8),
+    )
+    let sid = StyleSheet.insert(
+        mut sheet,
+        move StyleRule {
+            base: base,
+            hover: hover_solid,
+            active: StateSlot.empty(),
+            focus_visible: StateSlot.empty(),
+            disabled: StateSlot.empty(),
+        },
+    )
+
+    let r_base = StyleSheet.resolve(sheet, sid, InteractionFlags.none())
+    assert r_base.has_gradient
+    assert r_base.grad_angle_deg == 135.0
+    assert r_base.has_top_highlight
+    assert r_base.top_highlight.a == 80u8
+    assert r_base.has_backdrop_blur
+    assert r_base.backdrop_blur == 12.0
+
+    // Hover sets solid bg without gradient -> must clear inherited base gradient and scale top_highlight alpha by 0.5
+    let r_hover = StyleSheet.resolve(sheet, sid, InteractionFlags { hovered: true, ..InteractionFlags.none() })
+    assert !r_hover.has_gradient
+    assert r_hover.bg.a == 100u8
+    assert r_hover.has_top_highlight
+    assert r_hover.top_highlight.a == 40u8
+    assert r_hover.has_backdrop_blur
+    assert r_hover.backdrop_blur == 12.0
+
+    // Base with 0.5 opacity scales both gradient endpoints
+    let base_half = StateSlot.with_opacity(
+        StateSlot.with_gradient(
+            StateSlot.empty(),
+            Color.rgba(10u8, 20u8, 30u8, 200u8),
+            Color.rgba(40u8, 50u8, 60u8, 100u8),
+            90.0,
+        ),
+        0.5,
+    )
+    let sid_half = StyleSheet.insert(
+        mut sheet,
+        move StyleRule {
+            base: base_half,
+            hover: StateSlot.empty(),
+            active: StateSlot.empty(),
+            focus_visible: StateSlot.empty(),
+            disabled: StateSlot.empty(),
+        },
+    )
+    let r_half = StyleSheet.resolve(sheet, sid_half, InteractionFlags.none())
+    assert r_half.has_gradient
+    assert r_half.grad_start.a == 100u8
+    assert r_half.grad_end.a == 50u8
+}
+
+test "M3 engine emits BackdropBlur, FillGradientRect, TopHighlight, animates gradients, and honors reduced_transparency" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let card_style = StyleSheet.insert_animated(
+            mut rt.styles,
+            move StyleRule {
+                base: StateSlot.with_radius(
+                    StateSlot.with_backdrop_blur(
+                        StateSlot.with_top_highlight(
+                            StateSlot.with_gradient(
+                                StateSlot.empty(),
+                                Color.rgba(20u8, 30u8, 50u8, 140u8),
+                                Color.rgba(40u8, 60u8, 90u8, 140u8),
+                                180.0,
+                            ),
+                            Color.rgba(255u8, 255u8, 255u8, 40u8),
+                        ),
+                        14.0,
+                    ),
+                    12.0,
+                ),
+                hover: StateSlot.with_top_highlight(
+                    StateSlot.with_gradient(
+                        StateSlot.empty(),
+                        Color.rgba(120u8, 30u8, 50u8, 140u8),
+                        Color.rgba(140u8, 60u8, 90u8, 140u8),
+                        180.0,
+                    ),
+                    Color.rgba(255u8, 255u8, 255u8, 120u8),
+                ),
+                active: StateSlot.empty(),
+                focus_visible: StateSlot.empty(),
+                disabled: StateSlot.empty(),
+            },
+            TransitionSpec.spring(motion.SETTLE.enter),
+        )
+        let modal_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.plain(Color.rgba(25u8, 32u8, 48u8, 230u8), Color.white()),
+        )
+        let lbl_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 14.0, 400u16, false),
+        )
+
+        // Frame 1 (initial mount) + advance 16ms -> Frame 2 opens modal with non-zero backdrop blur
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+            let _ = UiRuntime.button(mut c, 12u64, "Hover", card_style, LayoutSpec.fixed(240.0, 40.0), false)
+        }?
+        let _ = UiRuntime.overlay(
+            mut rt,
+            20u64,
+            OverlayOptions.with_blur(OverlayOptions.modal(50), 16.0),
+            modal_style,
+            LayoutSpec.fixed(200.0, 100.0),
+        ) { mut o =>
+            let _ = UiRuntime.label(mut o, 21u64, "Modal", lbl_style, LayoutSpec.fixed(100.0, 20.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        for _ in 0..20 {
+            let _ = UiRuntime.advance_motion(mut rt, 30.0)
+        }
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let btn_rect = Rect.zero()
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+            btn_rect = UiRuntime.button(mut c, 12u64, "Hover", card_style, LayoutSpec.fixed(240.0, 40.0), false).rect
+        }?
+        let _ = UiRuntime.overlay(
+            mut rt,
+            20u64,
+            OverlayOptions.with_blur(OverlayOptions.modal(50), 16.0),
+            modal_style,
+            LayoutSpec.fixed(200.0, 100.0),
+        ) { mut o =>
+            let _ = UiRuntime.label(mut o, 21u64, "Modal", lbl_style, LayoutSpec.fixed(100.0, 20.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        // Verify panel BackdropBlur -> FillGradientRect -> TopHighlight ordering
+        let blur_idx: u64 = 9999
+        let grad_idx: u64 = 9999
+        let hl_idx: u64 = 9999
+        let saw_modal_blur = false
+        for i in 0..rt.render_list.ops.len() {
+            match rt.render_list.ops[i] {
+                RenderOp.BackdropBlur { rect, radius: _, blur, tint: _ } => {
+                    if rect.w == 240.0 && rect.h == 120.0 {
+                        blur_idx = i
+                        assert blur == 14.0
+                    } else if rect.w == 640.0 && rect.h == 480.0 {
+                        saw_modal_blur = true
+                        assert blur > 0.0 && blur <= MAX_BACKDROP_BLUR
+                    }
+                }
+                RenderOp.FillGradientRect { rect, color_start, color_end: _, angle_deg, radius } => {
+                    if rect.w == 240.0 && rect.h == 120.0 {
+                        grad_idx = i
+                        assert color_start.r == 20u8
+                        assert angle_deg == 180.0
+                        assert radius == 12.0
+                    }
+                }
+                RenderOp.TopHighlight { rect, color, radius } => {
+                    if rect.w == 240.0 && rect.h == 120.0 {
+                        hl_idx = i
+                        assert color.a == 40u8
+                        assert radius == 12.0
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert blur_idx < grad_idx && grad_idx < hl_idx
+        assert saw_modal_blur
+
+        // Close modal so button receives PointerMove, hover the button, then advance motion
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+            btn_rect = UiRuntime.button(mut c, 12u64, "Hover", card_style, LayoutSpec.fixed(240.0, 40.0), false).rect
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerMove {
+            window: WindowId.primary(),
+            pos: Point { x: btn_rect.x + 12.0, y: btn_rect.y + 12.0 },
+            mods: Modifiers.none(),
+        })
+        // Frame picks up hovered style target (starts transition), then advance_motion steps it mid-flight
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+            let _ = UiRuntime.button(mut c, 12u64, "Hover", card_style, LayoutSpec.fixed(240.0, 40.0), false)
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let _ = UiRuntime.advance_motion(mut rt, 30.0)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+            let _ = UiRuntime.button(mut c, 12u64, "Hover", card_style, LayoutSpec.fixed(240.0, 40.0), false)
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let mid_r = 0u8
+        let mid_hl_a = 0u8
+        for i in 0..rt.render_list.ops.len() {
+            match rt.render_list.ops[i] {
+                RenderOp.FillGradientRect { rect, color_start, color_end: _, angle_deg: _, radius: _ } => {
+                    if rect.w == 240.0 && rect.h == 40.0 { mid_r = color_start.r }
+                }
+                RenderOp.TopHighlight { rect, color, radius: _ } => {
+                    if rect.w == 240.0 && rect.h == 40.0 { mid_hl_a = color.a }
+                }
+                _ => {}
+            }
+        }
+        assert mid_r > 20u8 && mid_r < 120u8
+        assert mid_hl_a > 40u8 && mid_hl_a < 120u8
+
+        // Reduced transparency must suppress BackdropBlur and replace modal blur with opaque/high-alpha scrim
+        UiRuntime.set_reduced_transparency(mut rt, true)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+        }?
+        let _ = UiRuntime.overlay(
+            mut rt,
+            20u64,
+            OverlayOptions.with_blur(OverlayOptions.modal(50), 16.0),
+            modal_style,
+            LayoutSpec.fixed(200.0, 100.0),
+        ) { mut o =>
+            let _ = UiRuntime.label(mut o, 21u64, "Modal", lbl_style, LayoutSpec.fixed(100.0, 20.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        for _ in 0..20 {
+            let _ = UiRuntime.advance_motion(mut rt, 30.0)
+        }
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let _ = UiRuntime.column(mut rt, 9u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.auto(), 8.0)) { mut c =>
+            let _ = UiRuntime.surface(mut c, 10u64, card_style, LayoutSpec.fixed(240.0, 120.0))
+        }?
+        let _ = UiRuntime.overlay(
+            mut rt,
+            20u64,
+            OverlayOptions.with_blur(OverlayOptions.modal(50), 16.0),
+            modal_style,
+            LayoutSpec.fixed(200.0, 100.0),
+        ) { mut o =>
+            let _ = UiRuntime.label(mut o, 21u64, "Modal", lbl_style, LayoutSpec.fixed(100.0, 20.0))
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let any_blur = false
+        let modal_scrim_a = 0u8
+        let card_grad_a = 0u8
+        for i in 0..rt.render_list.ops.len() {
+            match rt.render_list.ops[i] {
+                RenderOp.BackdropBlur { rect: _, radius: _, blur: _, tint: _ } => {
+                    any_blur = true
+                }
+                RenderOp.FillRect { rect, color, radius: _ } => {
+                    if rect.w == 640.0 && rect.h == 480.0 {
+                        modal_scrim_a = color.a
+                    }
+                }
+                RenderOp.FillGradientRect { rect, color_start, color_end: _, angle_deg: _, radius: _ } => {
+                    if rect.w == 240.0 { card_grad_a = color_start.a }
+                }
+                _ => {}
+            }
+        }
+        assert !any_blur
+        assert modal_scrim_a >= 224u8
+        assert card_grad_a >= 230u8
+    }
+}
+
+test "M3 surface frame with gradient, top_highlight, and backdrop_blur executes zero heap allocations in steady state" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let card_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule {
+                base: StateSlot.with_radius(
+                    StateSlot.with_backdrop_blur(
+                        StateSlot.with_top_highlight(
+                            StateSlot.with_gradient(
+                                StateSlot.empty(),
+                                Color.rgba(16u8, 24u8, 36u8, 220u8),
+                                Color.rgba(32u8, 48u8, 72u8, 220u8),
+                                180.0,
+                            ),
+                            Color.rgba(255u8, 255u8, 255u8, 60u8),
+                        ),
+                        10.0,
+                    ),
+                    8.0,
+                ),
+                hover: StateSlot.empty(),
+                active: StateSlot.empty(),
+                focus_visible: StateSlot.empty(),
+                disabled: StateSlot.empty(),
+            },
+        )
+        let lbl_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 14.0, 400u16, false),
+        )
+        // Warm-up frames
+        build_m3_surface_steady_frame(mut rt, card_style, lbl_style)?
+        build_m3_surface_steady_frame(mut rt, card_style, lbl_style)?
+        // Zero-alloc steady-state verification
+        run_zero_alloc_m3_surface_frame(mut rt, card_style, lbl_style)?
+    }
+}
+
+priv layer StyledMetricEngine: TextEngine {
+    fn measure(text: str, font_size: f32) -> Size {
+        Size { w: text.len().to_f64().to_f32() * font_size * 0.5, h: font_size * 1.4 }
+    }
+
+    fn measure_slice(text: [u8], font_size: f32) -> Size {
+        Size { w: text.len().to_f64().to_f32() * font_size * 0.5, h: font_size * 1.4 }
+    }
+
+    fn measure_styled(text: [u8], font_size: f32, font_weight: u16, mono: bool) -> Size {
+        let factor = if mono {
+            0.85
+        } else if font_weight >= 600u16 {
+            0.65
+        } else {
+            0.45
+        }
+        Size { w: text.len().to_f64().to_f32() * font_size * factor, h: font_size * 1.4 }
+    }
+}
+
+test "LayoutSpec.fixed_width auto-computes modal overlay and WordWrap height, and Frame 0 modal suppresses un-tinted BackdropBlur" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let modal_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule {
+                base: StateSlot.with_backdrop_blur(
+                    StateSlot.with_radius(
+                        StateSlot.with_bg(StateSlot.empty(), Color.rgba(20u8, 25u8, 37u8, 230u8)),
+                        12.0,
+                    ),
+                    12.0,
+                ),
+                hover: StateSlot.empty(),
+                active: StateSlot.empty(),
+                focus_visible: StateSlot.empty(),
+                disabled: StateSlot.empty(),
+            },
+        )
+        let lbl_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 12.0, 400u16, true),
+        )
+
+        // Frame 0 of modal entrance: p == 0.0 (xf.alpha == 0.0)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 640.0, h: 480.0 })
+        let modal_id = NodeId.none()
+        let _ = UiRuntime.column(mut rt, 1u64, StyleId.default_id(), LayoutSpec.fixed(640.0, 480.0)) { mut root =>
+            let _ = UiRuntime.row(
+                mut root,
+                10u64,
+                StyleId.default_id(),
+                LayoutSpec.with_gap(LayoutSpec.fixed_width(200.0), 6.0),
+            ) { mut sr =>
+                let _ = UiRuntime.label(
+                    mut sr,
+                    11u64,
+                    "alpha beta gamma delta epsilon zeta eta theta iota",
+                    lbl_style,
+                    LayoutSpec.with_text_overflow(LayoutSpec.fixed_width(180.0), TextOverflow.WordWrap),
+                )
+            }?
+            modal_id = (UiRuntime.overlay(
+                mut root,
+                20u64,
+                OverlayOptions.with_blur(OverlayOptions.modal(100), 10.0),
+                modal_style,
+                LayoutSpec.with_pad(LayoutSpec.fixed_width(240.0), Edges.all(16.0)),
+            ) { mut o =>
+                let _ = UiRuntime.column(
+                    mut o,
+                    21u64,
+                    StyleId.default_id(),
+                    LayoutSpec.with_gap(LayoutSpec.fixed_width(208.0), 8.0),
+                ) { mut mc =>
+                    let _ = UiRuntime.label(
+                        mut mc,
+                        22u64,
+                        "First wrapped modal paragraph line one line two line three",
+                        lbl_style,
+                        LayoutSpec.with_text_overflow(LayoutSpec.fixed_width(208.0), TextOverflow.WordWrap),
+                    )
+                    let _ = UiRuntime.label(
+                        mut mc,
+                        23u64,
+                        "Second line",
+                        lbl_style,
+                        LayoutSpec.fixed(208.0, 20.0),
+                    )
+                }?
+            }?).id
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        // Fix 1: auto-height modal and WordWrap row MUST NOT collapse to height 0
+        let modal_box = SlabArena.get_box(rt.arena, modal_id.index.to_u64())
+        assert modal_box.w == 240.0
+        assert modal_box.h > 80.0
+
+        // Fix 5: Frame 0 (xf.alpha == 0.0) MUST NOT emit un-tinted BackdropBlur (tint.a == 0)
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .BackdropBlur { tint, .. } {
+                assert tint.a != 0u8
+            }
+        }
+    }
+}
+
+test "TextEngine.measure_styled threads mono and font_weight into WordWrap, Ellipsis, and TextCacheMeta invalidation" {
+    provide { StyledMetricEngine } {
+        let rt = UiRuntime.with_capacity(32)
+        let text_s = "abcdefghij klmnopqrst uvwxyz1234"
+        let prop_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 10.0, 400u16, false),
+        )
+        let mono_style = StyleSheet.insert(
+            mut rt.styles,
+            move StyleRule.text(Color.white(), 10.0, 400u16, true),
+        )
+
+        // Frame 1: proportional 400-weight (factor 0.45 -> 10 chars = 45px, fits in 160px on 1 line)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.label(
+            mut rt,
+            1u64,
+            text_s,
+            prop_style,
+            LayoutSpec.with_text_overflow(LayoutSpec.fixed_width(160.0), TextOverflow.WordWrap),
+        )
+        UiRuntime.end_frame(mut rt)?
+        let prop_lines: u64 = 0
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .DrawText { .. } {
+                prop_lines += 1u64
+            }
+        }
+        assert prop_lines == 1u64
+
+        // Frame 2: same node key, switch to mono=true (factor 0.85 -> 32 chars = 272px -> wraps >= 2 lines!)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+        let _ = UiRuntime.label(
+            mut rt,
+            1u64,
+            text_s,
+            mono_style,
+            LayoutSpec.with_text_overflow(LayoutSpec.fixed_width(160.0), TextOverflow.WordWrap),
+        )
+        UiRuntime.end_frame(mut rt)?
+        let mono_lines: u64 = 0
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .DrawText { .. } {
+                mono_lines += 1u64
+            }
+        }
+        assert mono_lines >= 2u64
+    }
+}

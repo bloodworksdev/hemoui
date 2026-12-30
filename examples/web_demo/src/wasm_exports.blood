@@ -4,24 +4,61 @@ namespace web_demo
 pub extern service BrowserText {
     @target(os = "wasm")
     fn measure_text(text: [u8], font_size: f32, mut out_w: f32, mut out_h: f32) -> i32 = "hemoui_measure_text"
+    @target(os = "wasm")
+    fn measure_text_styled(
+        text: [u8],
+        font_size: f32,
+        font_weight: u32,
+        mono: u32,
+        mut out_w: f32,
+        mut out_h: f32,
+    ) -> i32 = "hemoui_measure_text_styled"
+}
+
+priv fn measure_slice_browser_styled(
+    text: [u8],
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+) -> hemoui_core.Size needs { BrowserText } {
+    if std.os.target() is .Wasm {
+        let out_w: f32 = 0.0
+        let out_h: f32 = 0.0
+        let ok = if !mono && (font_weight == 0u16 || font_weight == 500u16) {
+            BrowserText.measure_text(text, font_size, mut out_w, mut out_h)
+        } else {
+            BrowserText.measure_text_styled(
+                text,
+                font_size,
+                font_weight.to_u32(),
+                if mono { 1u32 } else { 0u32 },
+                mut out_w,
+                mut out_h,
+            )
+        }
+        if ok == 1 && out_w.is_finite() && out_h.is_finite() && out_w >= 0.0 && out_h > 0.0 {
+            return hemoui_core.Size { w: out_w, h: out_h }
+        }
+    }
+    hemoui_core.Size {
+        w: text.len().to_f64().to_f32() * font_size * 0.6,
+        h: font_size * 1.4,
+    }
 }
 
 /// Platform-adaptive `TextEngine`: calls browser Canvas2D metrics on `wasm32` and deterministic
 /// fixed metrics on native hosts (so the exact same package tests cleanly on Windows/Linux/macOS).
 pub layer WebTextEngine: hemoui_core.TextEngine needs { BrowserText } {
     fn measure(text: str, font_size: f32) -> hemoui_core.Size {
-        if std.os.target() is .Wasm {
-            let out_w: f32 = 0.0
-            let out_h: f32 = 0.0
-            let ok = BrowserText.measure_text(text, font_size, mut out_w, mut out_h)
-            if ok == 1 && out_w.is_finite() && out_h.is_finite() && out_w >= 0.0 && out_h > 0.0 {
-                return hemoui_core.Size { w: out_w, h: out_h }
-            }
-        }
-        hemoui_core.Size {
-            w: text.len().to_f64().to_f32() * font_size * 0.6,
-            h: font_size * 1.4,
-        }
+        measure_slice_browser_styled(text, font_size, 500u16, false)
+    }
+
+    fn measure_slice(text: [u8], font_size: f32) -> hemoui_core.Size {
+        measure_slice_browser_styled(text, font_size, 500u16, false)
+    }
+
+    fn measure_styled(text: [u8], font_size: f32, font_weight: u16, mono: bool) -> hemoui_core.Size {
+        measure_slice_browser_styled(text, font_size, font_weight, mono)
     }
 }
 

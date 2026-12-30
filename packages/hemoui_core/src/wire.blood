@@ -42,6 +42,9 @@ pub enum KeyCode {
     End
 }
 
+pub const MAX_FRAME_DT_MS: f32 = 250.0
+pub const MAX_BACKDROP_BLUR: f32 = 64.0
+
 /// Unified host-to-core event stream shared identically by Desktop, Web/WASM, TUI, and Mobile.
 pub enum HostEvent {
     WindowResized { window: WindowId, size: Size, scale: f32 }
@@ -55,6 +58,7 @@ pub enum HostEvent {
     ImeCancel { window: WindowId }
     HttpResponse { req_id: u64, status: u32, body: Vec<u8> }
     TimerFired { timer_id: u64 }
+    FrameTick { dt_ms: f32 }
 }
 
 @derive(Copy, Eq)
@@ -126,6 +130,24 @@ pub enum RenderOp {
         radius: f32,
         opacity: f32,
     }
+    FillGradientRect {
+        rect: Rect,
+        color_start: Color,
+        color_end: Color,
+        angle_deg: f32,
+        radius: f32,
+    }
+    TopHighlight {
+        rect: Rect,
+        color: Color,
+        radius: f32,
+    }
+    BackdropBlur {
+        rect: Rect,
+        radius: f32,
+        blur: f32,
+        tint: Color,
+    }
 }
 
 /// Flat per-window render output reused across frames via `.clear()` (zero steady-state allocs).
@@ -134,6 +156,7 @@ pub struct RenderList {
     pub ops: Vec<RenderOp>
     pub strings: Vec<str>
     pub path_cmds: Vec<PathCmd>
+    priv string_pool: Vec<str>
 }
 
 pub fn RenderList.with_capacity(op_cap: u64, str_cap: u64) -> RenderList {
@@ -142,6 +165,7 @@ pub fn RenderList.with_capacity(op_cap: u64, str_cap: u64) -> RenderList {
         ops: Vec.with_capacity<RenderOp>(op_cap),
         strings: Vec.with_capacity<str>(str_cap),
         path_cmds: Vec.with_capacity<PathCmd>(op_cap * 4),
+        string_pool: Vec.with_capacity<str>(str_cap),
     }
 }
 
@@ -154,8 +178,45 @@ impl std.Default for RenderList {
 pub fn RenderList.clear_for(mut list: RenderList, window: WindowId) {
     list.window = window
     list.ops.clear()
-    list.strings.clear()
+    list.string_pool.clear()
+    while (try list.strings.pop()).ok() is .Some(s) {
+        list.string_pool.push(move s)
+    }
     list.path_cmds.clear()
+}
+
+/// Drops any leftover pooled strings unused on the completed frame.
+pub fn RenderList.trim_pool(mut list: RenderList) {
+    list.string_pool.clear()
+}
+
+/// Appends `s` to `list.strings`, reusing matching strings from `string_pool` with zero allocs.
+pub fn RenderList.push_str(mut list: RenderList, s: str) -> u32 {
+    let idx = list.strings.len().to_u32()
+    if (try list.string_pool.pop()).ok() is .Some(prev) {
+        if prev == s {
+            list.strings.push(move prev)
+            return idx
+        }
+    }
+    list.strings.push(s.clone())
+    idx
+}
+
+/// Appends valid UTF-8 `bytes` to `list.strings`, reusing matching pooled strings with zero allocs.
+pub fn RenderList.push_utf8(mut list: RenderList, bytes: [u8]) -> u32 {
+    let idx = list.strings.len().to_u32()
+    if (try list.string_pool.pop()).ok() is .Some(prev) {
+        if std.bytes.cmp(prev, bytes) is .Equal {
+            list.strings.push(move prev)
+            return idx
+        }
+    }
+    let created = std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { .. } => std.text.from_utf8_lossy(bytes),
+    }
+    list.strings.push(move created)
+    idx
 }
 
 priv fn path_cmd_is_valid(cmd: PathCmd) -> bool {
@@ -263,11 +324,27 @@ pub enum A11yDelta {
 /// Pure text measurement service decoupled from OS font stacks (`caps: []` in tests).
 pub service TextEngine {
     fn measure(text: str, font_size: f32) -> Size
+    fn measure_slice(text: [u8], font_size: f32) -> Size
+    fn measure_styled(text: [u8], font_size: f32, font_weight: u16, mono: bool) -> Size
 }
 
 /// Deterministic monospace metric layer for VM tests (`0.6 * font_size` width per byte, `1.4 * font_size` height).
 pub layer TextEngine.Fixed: TextEngine {
     fn measure(text: str, font_size: f32) -> Size {
+        let char_w = font_size * 0.6
+        let line_h = font_size * 1.4
+        Size { w: text.len().to_f64().to_f32() * char_w, h: line_h }
+    }
+
+    fn measure_slice(text: [u8], font_size: f32) -> Size {
+        let char_w = font_size * 0.6
+        let line_h = font_size * 1.4
+        Size { w: text.len().to_f64().to_f32() * char_w, h: line_h }
+    }
+
+    fn measure_styled(text: [u8], font_size: f32, font_weight: u16, mono: bool) -> Size {
+        let _ = font_weight
+        let _ = mono
         let char_w = font_size * 0.6
         let line_h = font_size * 1.4
         Size { w: text.len().to_f64().to_f32() * char_w, h: line_h }

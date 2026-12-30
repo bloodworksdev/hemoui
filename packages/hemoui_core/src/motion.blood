@@ -1,0 +1,471 @@
+namespace hemoui_core
+
+/// Opt-in spring transition specification attached to a `StyleId` in `StyleSheet`.
+@derive(Copy, Eq)
+pub struct TransitionSpec {
+    pub enabled: bool
+    pub spring: motion.Spring
+}
+
+pub fn TransitionSpec.none() -> TransitionSpec {
+    TransitionSpec { enabled: false, spring: motion.INSTANT.enter }
+}
+
+pub fn TransitionSpec.spring(s: motion.Spring) -> TransitionSpec {
+    TransitionSpec { enabled: true, spring: s }
+}
+
+pub fn TransitionSpec.snap() -> TransitionSpec {
+    TransitionSpec { enabled: true, spring: motion.SNAP.enter }
+}
+
+pub fn TransitionSpec.settle() -> TransitionSpec {
+    TransitionSpec { enabled: true, spring: motion.SETTLE.enter }
+}
+
+pub fn TransitionSpec.swift() -> TransitionSpec {
+    TransitionSpec { enabled: true, spring: motion.SWIFT.enter }
+}
+
+@derive(Copy, Eq)
+pub struct ScalarSlot {
+    pub alive: bool
+    pub id: NodeId
+    pub channel: u16
+    pub val: motion.Value
+    pub spring: motion.Spring
+    pub eps: f32
+    pub last_seen_frame: u64
+}
+
+priv fn ScalarSlot.empty() -> ScalarSlot {
+    ScalarSlot {
+        alive: false,
+        id: NodeId.none(),
+        channel: 0u16,
+        val: motion.rest(0.0),
+        spring: motion.INSTANT.enter,
+        eps: 0.001,
+        last_seen_frame: 0u64,
+    }
+}
+
+@derive(Eq)
+pub struct StyleAnimSlot {
+    pub initialized: bool
+    pub generation: u32
+    pub last_seen_frame: u64
+    pub start_bg: Color
+    pub start_fg: Color
+    pub start_border_color: Color
+    pub start_shadow_color: Color
+    pub start_grad_start: Color
+    pub start_grad_end: Color
+    pub start_top_highlight: Color
+    pub start_border_width: f32
+    pub start_shadow_blur: f32
+    pub start_shadow_y: f32
+    pub start_has_gradient: bool
+    pub start_has_top_highlight: bool
+    pub target_bg: Color
+    pub target_fg: Color
+    pub target_border_color: Color
+    pub target_shadow_color: Color
+    pub target_grad_start: Color
+    pub target_grad_end: Color
+    pub target_top_highlight: Color
+    pub target_border_width: f32
+    pub target_shadow_blur: f32
+    pub target_shadow_y: f32
+    pub target_has_gradient: bool
+    pub target_has_top_highlight: bool
+    pub t: motion.Value
+    pub spring: motion.Spring
+}
+
+priv fn StyleAnimSlot.empty() -> StyleAnimSlot {
+    StyleAnimSlot {
+        initialized: false,
+        generation: 0u32,
+        last_seen_frame: 0u64,
+        start_bg: Color.transparent(),
+        start_fg: Color.black(),
+        start_border_color: Color.transparent(),
+        start_shadow_color: Color.transparent(),
+        start_grad_start: Color.transparent(),
+        start_grad_end: Color.transparent(),
+        start_top_highlight: Color.transparent(),
+        start_border_width: 0.0,
+        start_shadow_blur: 0.0,
+        start_shadow_y: 0.0,
+        start_has_gradient: false,
+        start_has_top_highlight: false,
+        target_bg: Color.transparent(),
+        target_fg: Color.black(),
+        target_border_color: Color.transparent(),
+        target_shadow_color: Color.transparent(),
+        target_grad_start: Color.transparent(),
+        target_grad_end: Color.transparent(),
+        target_top_highlight: Color.transparent(),
+        target_border_width: 0.0,
+        target_shadow_blur: 0.0,
+        target_shadow_y: 0.0,
+        target_has_gradient: false,
+        target_has_top_highlight: false,
+        t: motion.rest(1.0),
+        spring: motion.INSTANT.enter,
+    }
+}
+
+priv fn lerp_f32(a: f32, b: f32, t: f32) -> f32 {
+    let k = clamp_f32(t, 0.0, 1.0)
+    a + (b - a) * k
+}
+
+/// Pre-allocated retained spring and style-transition store (zero steady-state heap allocs).
+pub struct MotionStore {
+    pub style_anims: Vec<StyleAnimSlot>
+    pub scalars: Vec<ScalarSlot>
+    pub has_active: bool
+}
+
+pub fn MotionStore.with_capacity(node_cap: u64) -> MotionStore {
+    MotionStore {
+        style_anims: Vec.with_capacity<StyleAnimSlot>(node_cap),
+        scalars: Vec.with_capacity<ScalarSlot>(node_cap),
+        has_active: false,
+    }
+}
+
+impl std.Default for MotionStore {
+    fn default() -> MotionStore {
+        MotionStore.with_capacity(0)
+    }
+}
+
+pub fn MotionStore.has_moving(store: MotionStore) -> bool {
+    store.has_active
+}
+
+/// Samples or retargets a per-node scalar spring channel (`(id, channel)`).
+pub fn MotionStore.spring(
+    mut store: MotionStore,
+    id: NodeId,
+    channel: u16,
+    initial: f32,
+    target: f32,
+    spring: motion.Spring,
+    eps: f32,
+    frame: u64,
+    reduced_motion: bool,
+) -> f32 {
+    let safe_target = if target.is_finite() { target } else { 0.0 }
+    if NodeId.is_none(id) {
+        return safe_target
+    }
+    let safe_initial = if initial.is_finite() { initial } else { safe_target }
+    let safe_eps = if eps.is_finite() && eps > 0.0 { eps } else { 0.001 }
+
+    let free_idx: Option<u64> = .None
+    for i in 0..store.scalars.len() {
+        let sl = store.scalars[i]
+        if sl.alive {
+            if sl.id == id && sl.channel == channel {
+                sl.last_seen_frame = frame
+                sl.spring = spring
+                sl.eps = safe_eps
+                if reduced_motion {
+                    sl.val = motion.rest(safe_target)
+                } else if sl.val.to != safe_target {
+                    let v = sl.val
+                    motion.retarget(mut v, safe_target)
+                    sl.val = v
+                }
+                if motion.moving(sl.val) {
+                    store.has_active = true
+                }
+                store.scalars[i] = sl
+                return sl.val.x
+            }
+        } else if free_idx.is_none() {
+            free_idx = .Some(i)
+        }
+    }
+
+    let val = if reduced_motion {
+        motion.rest(safe_target)
+    } else {
+        let v = motion.rest(safe_initial)
+        motion.retarget(mut v, safe_target)
+        v
+    }
+    if motion.moving(val) {
+        store.has_active = true
+    }
+    let created = ScalarSlot {
+        alive: true,
+        id: id,
+        channel: channel,
+        val: val,
+        spring: spring,
+        eps: safe_eps,
+        last_seen_frame: frame,
+    }
+    if free_idx is .Some(fi) {
+        store.scalars[fi] = created
+    } else {
+        store.scalars.push(created)
+    }
+    val.x
+}
+
+/// Resolves and interpolates a node's `ResolvedStyle` when `trans.enabled` is true.
+pub fn MotionStore.resolve_animated_style(
+    mut store: MotionStore,
+    id: NodeId,
+    move target: ResolvedStyle,
+    trans: TransitionSpec,
+    frame: u64,
+    reduced_motion: bool,
+) -> ResolvedStyle {
+    if !trans.enabled || NodeId.is_none(id) {
+        return target
+    }
+    let idx = id.index.to_u64()
+    while store.style_anims.len() <= idx {
+        store.style_anims.push(StyleAnimSlot.empty())
+    }
+
+    let eff_gs = if target.has_gradient { target.grad_start } else { target.bg }
+    let eff_ge = if target.has_gradient { target.grad_end } else { target.bg }
+    let eff_th = if target.has_top_highlight { target.top_highlight } else { Color.transparent() }
+
+    if !store.style_anims[idx].initialized
+        || store.style_anims[idx].generation != id.generation
+        || reduced_motion
+    {
+        store.style_anims[idx] = StyleAnimSlot {
+            initialized: true,
+            generation: id.generation,
+            last_seen_frame: frame,
+            start_bg: target.bg,
+            start_fg: target.fg,
+            start_border_color: target.border_color,
+            start_shadow_color: target.shadow_color,
+            start_grad_start: eff_gs,
+            start_grad_end: eff_ge,
+            start_top_highlight: eff_th,
+            start_border_width: target.border_width,
+            start_shadow_blur: target.shadow_blur,
+            start_shadow_y: target.shadow_y,
+            start_has_gradient: target.has_gradient,
+            start_has_top_highlight: target.has_top_highlight,
+            target_bg: target.bg,
+            target_fg: target.fg,
+            target_border_color: target.border_color,
+            target_shadow_color: target.shadow_color,
+            target_grad_start: eff_gs,
+            target_grad_end: eff_ge,
+            target_top_highlight: eff_th,
+            target_border_width: target.border_width,
+            target_shadow_blur: target.shadow_blur,
+            target_shadow_y: target.shadow_y,
+            target_has_gradient: target.has_gradient,
+            target_has_top_highlight: target.has_top_highlight,
+            t: motion.rest(1.0),
+            spring: trans.spring,
+        }
+        return target
+    }
+
+    let target_changed = target.bg != store.style_anims[idx].target_bg
+        || target.fg != store.style_anims[idx].target_fg
+        || target.border_color != store.style_anims[idx].target_border_color
+        || target.shadow_color != store.style_anims[idx].target_shadow_color
+        || target.has_gradient != store.style_anims[idx].target_has_gradient
+        || eff_gs != store.style_anims[idx].target_grad_start
+        || eff_ge != store.style_anims[idx].target_grad_end
+        || target.has_top_highlight != store.style_anims[idx].target_has_top_highlight
+        || eff_th != store.style_anims[idx].target_top_highlight
+        || target.border_width != store.style_anims[idx].target_border_width
+        || target.shadow_blur != store.style_anims[idx].target_shadow_blur
+        || target.shadow_y != store.style_anims[idx].target_shadow_y
+
+    if target_changed {
+        let cur_k = clamp_f32(store.style_anims[idx].t.x, 0.0, 1.0)
+        let cur_bg = Color.lerp_srgb(store.style_anims[idx].start_bg, store.style_anims[idx].target_bg, cur_k)
+        let cur_fg = Color.lerp_srgb(store.style_anims[idx].start_fg, store.style_anims[idx].target_fg, cur_k)
+        let cur_border = Color.lerp_srgb(store.style_anims[idx].start_border_color, store.style_anims[idx].target_border_color, cur_k)
+        let cur_shadow = Color.lerp_srgb(store.style_anims[idx].start_shadow_color, store.style_anims[idx].target_shadow_color, cur_k)
+        let cur_gs = Color.lerp_srgb(store.style_anims[idx].start_grad_start, store.style_anims[idx].target_grad_start, cur_k)
+        let cur_ge = Color.lerp_srgb(store.style_anims[idx].start_grad_end, store.style_anims[idx].target_grad_end, cur_k)
+        let cur_th = Color.lerp_srgb(store.style_anims[idx].start_top_highlight, store.style_anims[idx].target_top_highlight, cur_k)
+        let cur_bw = lerp_f32(store.style_anims[idx].start_border_width, store.style_anims[idx].target_border_width, cur_k)
+        let cur_sb = lerp_f32(store.style_anims[idx].start_shadow_blur, store.style_anims[idx].target_shadow_blur, cur_k)
+        let cur_sy = lerp_f32(store.style_anims[idx].start_shadow_y, store.style_anims[idx].target_shadow_y, cur_k)
+        let cur_has_grad = store.style_anims[idx].start_has_gradient || store.style_anims[idx].target_has_gradient
+
+        store.style_anims[idx] = StyleAnimSlot {
+            initialized: true,
+            generation: id.generation,
+            last_seen_frame: frame,
+            start_bg: cur_bg,
+            start_fg: cur_fg,
+            start_border_color: cur_border,
+            start_shadow_color: cur_shadow,
+            start_grad_start: cur_gs,
+            start_grad_end: cur_ge,
+            start_top_highlight: cur_th,
+            start_border_width: cur_bw,
+            start_shadow_blur: cur_sb,
+            start_shadow_y: cur_sy,
+            start_has_gradient: cur_has_grad,
+            start_has_top_highlight: cur_th.a > 0u8,
+            target_bg: target.bg,
+            target_fg: target.fg,
+            target_border_color: target.border_color,
+            target_shadow_color: target.shadow_color,
+            target_grad_start: eff_gs,
+            target_grad_end: eff_ge,
+            target_top_highlight: eff_th,
+            target_border_width: target.border_width,
+            target_shadow_blur: target.shadow_blur,
+            target_shadow_y: target.shadow_y,
+            target_has_gradient: target.has_gradient,
+            target_has_top_highlight: target.has_top_highlight,
+            t: motion.Value { x: 0.0, v: 0.0, to: 1.0 },
+            spring: trans.spring,
+        }
+        store.has_active = true
+        return ResolvedStyle {
+            bg: cur_bg,
+            fg: cur_fg,
+            border_color: cur_border,
+            border_width: cur_bw,
+            has_shadow: target.has_shadow || cur_shadow.a > 0u8,
+            shadow_color: cur_shadow,
+            shadow_blur: cur_sb,
+            shadow_y: cur_sy,
+            has_gradient: cur_has_grad || target.has_gradient,
+            grad_start: cur_gs,
+            grad_end: cur_ge,
+            has_top_highlight: cur_th.a > 0u8,
+            top_highlight: cur_th,
+            ..target
+        }
+    }
+
+    store.style_anims[idx].last_seen_frame = frame
+    store.style_anims[idx].spring = trans.spring
+
+    let t_val = store.style_anims[idx].t
+    if !motion.moving(t_val) {
+        return target
+    }
+
+    store.has_active = true
+    let k = clamp_f32(t_val.x, 0.0, 1.0)
+    let cur_shadow = Color.lerp_srgb(store.style_anims[idx].start_shadow_color, store.style_anims[idx].target_shadow_color, k)
+    let cur_th = Color.lerp_srgb(store.style_anims[idx].start_top_highlight, store.style_anims[idx].target_top_highlight, k)
+    let cur_has_grad = store.style_anims[idx].start_has_gradient || store.style_anims[idx].target_has_gradient
+    ResolvedStyle {
+        bg: Color.lerp_srgb(store.style_anims[idx].start_bg, store.style_anims[idx].target_bg, k),
+        fg: Color.lerp_srgb(store.style_anims[idx].start_fg, store.style_anims[idx].target_fg, k),
+        border_color: Color.lerp_srgb(store.style_anims[idx].start_border_color, store.style_anims[idx].target_border_color, k),
+        border_width: lerp_f32(store.style_anims[idx].start_border_width, store.style_anims[idx].target_border_width, k),
+        has_shadow: target.has_shadow || cur_shadow.a > 0u8,
+        shadow_color: cur_shadow,
+        shadow_blur: lerp_f32(store.style_anims[idx].start_shadow_blur, store.style_anims[idx].target_shadow_blur, k),
+        shadow_y: lerp_f32(store.style_anims[idx].start_shadow_y, store.style_anims[idx].target_shadow_y, k),
+        has_gradient: cur_has_grad,
+        grad_start: Color.lerp_srgb(store.style_anims[idx].start_grad_start, store.style_anims[idx].target_grad_start, k),
+        grad_end: Color.lerp_srgb(store.style_anims[idx].start_grad_end, store.style_anims[idx].target_grad_end, k),
+        has_top_highlight: cur_th.a > 0u8,
+        top_highlight: cur_th,
+        ..target
+    }
+}
+
+/// Advances all active springs and style transitions by `dt_ms` (clamped to `[0.0, MAX_FRAME_DT_MS]`).
+/// Returns `true` iff at least one motion remains active.
+pub fn MotionStore.step(
+    mut store: MotionStore,
+    dt_ms: f32,
+    current_frame: u64,
+    reduced_motion: bool,
+) -> bool {
+    let _ = current_frame
+    let dt_clamped = if dt_ms.is_finite() { clamp_f32(dt_ms, 0.0, MAX_FRAME_DT_MS) } else { 0.0 }
+    let dt_s = dt_clamped / 1000.0
+    let any_moving = false
+
+    for i in 0..store.scalars.len() {
+        let sl = store.scalars[i]
+        if sl.alive {
+            if reduced_motion {
+                if motion.moving(sl.val) {
+                    sl.val = motion.rest(sl.val.to)
+                    store.scalars[i] = sl
+                }
+            } else if motion.moving(sl.val) {
+                if dt_s > 0.0 {
+                    let v = sl.val
+                    let m = motion.advance(mut v, sl.spring, dt_s, sl.eps)
+                    sl.val = v
+                    store.scalars[i] = sl
+                    if m { any_moving = true }
+                } else {
+                    any_moving = true
+                }
+            }
+        }
+    }
+
+    for i in 0..store.style_anims.len() {
+        if store.style_anims[i].initialized {
+            if reduced_motion {
+                if motion.moving(store.style_anims[i].t) {
+                    store.style_anims[i].t = motion.rest(1.0)
+                }
+            } else if motion.moving(store.style_anims[i].t) {
+                if dt_s > 0.0 {
+                    let tv = store.style_anims[i].t
+                    let m = motion.advance(mut tv, store.style_anims[i].spring, dt_s, 0.002)
+                    store.style_anims[i].t = tv
+                    if m { any_moving = true }
+                } else {
+                    any_moving = true
+                }
+            }
+        }
+    }
+
+    store.has_active = any_moving
+    any_moving
+}
+
+/// Marks unvisited slots from earlier frames inactive and recomputes `has_active`.
+pub fn MotionStore.sweep_unseen(mut store: MotionStore, current_frame: u64) {
+    let active = false
+    for i in 0..store.scalars.len() {
+        let sl = store.scalars[i]
+        if sl.alive {
+            if sl.last_seen_frame < current_frame {
+                sl.alive = false
+                store.scalars[i] = sl
+            } else if motion.moving(sl.val) {
+                active = true
+            }
+        }
+    }
+    for i in 0..store.style_anims.len() {
+        if store.style_anims[i].initialized {
+            if store.style_anims[i].last_seen_frame < current_frame {
+                store.style_anims[i].initialized = false
+            } else if motion.moving(store.style_anims[i].t) {
+                active = true
+            }
+        }
+    }
+    store.has_active = active
+}

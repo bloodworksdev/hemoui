@@ -33,9 +33,11 @@ pub struct LayoutSpec {
     pub pad_right: f32
     pub pad_bottom: f32
     pub pad_left: f32
+    pub z_index: i32
+    pub max_lines: u16
     pub align: u8
     pub clip: bool
-    pub z_index: i32
+    pub text_overflow: u8
 }
 
 pub fn LayoutSpec.auto() -> LayoutSpec {
@@ -52,9 +54,11 @@ pub fn LayoutSpec.auto() -> LayoutSpec {
         pad_right: 0.0,
         pad_bottom: 0.0,
         pad_left: 0.0,
+        z_index: 0,
+        max_lines: 0u16,
         align: ALIGN_START,
         clip: false,
-        z_index: 0,
+        text_overflow: 0u8,
     }
 }
 
@@ -66,6 +70,15 @@ pub fn LayoutSpec.fixed(w: f32, h: f32) -> LayoutSpec {
         min_h: h,
         max_w: w,
         max_h: h,
+        ..LayoutSpec.auto()
+    }
+}
+
+pub fn LayoutSpec.fixed_width(w: f32) -> LayoutSpec {
+    LayoutSpec {
+        pref_w: w,
+        min_w: w,
+        max_w: w,
         ..LayoutSpec.auto()
     }
 }
@@ -94,6 +107,14 @@ pub fn LayoutSpec.with_clip(spec: LayoutSpec, clip: bool) -> LayoutSpec {
 
 pub fn LayoutSpec.with_z(spec: LayoutSpec, z: i32) -> LayoutSpec {
     LayoutSpec { z_index: z, ..spec }
+}
+
+pub fn LayoutSpec.with_text_overflow(spec: LayoutSpec, mode: TextOverflow) -> LayoutSpec {
+    LayoutSpec { text_overflow: TextOverflow.to_u8(mode), ..spec }
+}
+
+pub fn LayoutSpec.with_max_lines(spec: LayoutSpec, max_lines: u16) -> LayoutSpec {
+    LayoutSpec { max_lines: max_lines, ..spec }
 }
 
 /// Computed layout box & scroll offset stored as an `@derive(Copy, std.SoA)` columnar table.
@@ -125,7 +146,7 @@ pub fn LayoutBox.zero() -> LayoutBox {
 }
 
 /// Retained structural metadata stored as an `@derive(Copy, std.SoA)` columnar table.
-@derive(Copy, Eq, std.SoA)
+@derive(Eq, std.SoA)
 pub struct NodeMeta {
     pub generation: u32
     pub alive: bool
@@ -149,6 +170,7 @@ pub struct NodeMeta {
     pub icon_kind: u8
     pub image_index: u32
     pub media_opacity: f32
+    pub backdrop_blur: f32
 }
 
 pub fn NodeMeta.empty(generation: u32) -> NodeMeta {
@@ -175,6 +197,7 @@ pub fn NodeMeta.empty(generation: u32) -> NodeMeta {
         icon_kind: 0u8,
         image_index: IMAGE_NONE_INDEX,
         media_opacity: 1.0,
+        backdrop_blur: 0.0,
     }
 }
 
@@ -212,6 +235,10 @@ pub struct SlabArena {
     pub labels: Vec<str>
     pub text_values: Vec<str>
     pub text_cursors: Vec<u64>
+    pub text_anchors: Vec<u64>
+    pub text_scroll_x: Vec<f32>
+    pub text_cache_meta: Vec<TextCacheMeta>
+    pub cached_lines: Vec<Vec<TextLine>>
     pub frame_flags: Vec<NodeFrameFlags>
     priv free_slots: Vec<u32>
     priv key_to_node: Map<u64, NodeId>
@@ -226,6 +253,10 @@ pub fn SlabArena.with_capacity(cap: u64) -> SlabArena {
         labels: Vec.with_capacity<str>(cap),
         text_values: Vec.with_capacity<str>(cap),
         text_cursors: Vec.with_capacity<u64>(cap),
+        text_anchors: Vec.with_capacity<u64>(cap),
+        text_scroll_x: Vec.with_capacity<f32>(cap),
+        text_cache_meta: Vec.with_capacity<TextCacheMeta>(cap),
+        cached_lines: Vec.with_capacity<Vec<TextLine>>(cap),
         frame_flags: Vec.with_capacity<NodeFrameFlags>(cap),
         free_slots: Vec.with_capacity<u32>(cap),
         key_to_node: Map.new<u64, NodeId>(),
@@ -277,6 +308,7 @@ pub fn SlabArena.get_meta(arena: SlabArena, idx: u64) -> NodeMeta {
             icon_kind: r.icon_kind,
             image_index: r.image_index,
             media_opacity: r.media_opacity,
+            backdrop_blur: r.backdrop_blur,
         }
     }
     NodeMeta.empty(0u32)
@@ -297,9 +329,11 @@ pub fn SlabArena.get_spec(arena: SlabArena, idx: u64) -> LayoutSpec {
             pad_right: r.pad_right,
             pad_bottom: r.pad_bottom,
             pad_left: r.pad_left,
+            z_index: r.z_index,
+            max_lines: r.max_lines,
             align: r.align,
             clip: r.clip,
-            z_index: r.z_index,
+            text_overflow: r.text_overflow,
         }
     }
     LayoutSpec.auto()
@@ -330,8 +364,8 @@ pub fn SlabArena.rect_of(arena: SlabArena, id: NodeId) -> Rect {
     Rect { x: b.x, y: b.y, w: b.w, h: b.h }
 }
 
-pub fn SlabArena.set_meta_slot(mut arena: SlabArena, idx: u64, m: NodeMeta) -> bool {
-    arena.meta.set(idx, m) catch { NotFound => return false }
+pub fn SlabArena.set_meta_slot(mut arena: SlabArena, idx: u64, move m: NodeMeta) -> bool {
+    arena.meta.set(idx, move m) catch { NotFound => return false }
     true
 }
 
@@ -383,13 +417,18 @@ pub fn SlabArena.alloc(
             icon_kind: 0u8,
             image_index: IMAGE_NONE_INDEX,
             media_opacity: 1.0,
+            backdrop_blur: 0.0,
         }
-        let _ = SlabArena.set_meta_slot(mut arena, idx, next_meta)
+        let _ = SlabArena.set_meta_slot(mut arena, idx, move next_meta)
         let _ = SlabArena.set_spec_slot(mut arena, idx, spec)
         let _ = SlabArena.set_box_slot(mut arena, idx, LayoutBox.zero())
         arena.labels[idx] = ""
         arena.text_values[idx] = ""
         arena.text_cursors[idx] = 0u64
+        arena.text_anchors[idx] = 0u64
+        arena.text_scroll_x[idx] = 0.0
+        arena.text_cache_meta[idx] = TextCacheMeta.empty()
+        arena.cached_lines[idx].clear()
         arena.frame_flags[idx] = NodeFrameFlags.zero()
         let id = NodeId { index: idx_u32, generation: gen }
         if key_hash != 0u64 {
@@ -424,13 +463,18 @@ pub fn SlabArena.alloc(
         icon_kind: 0u8,
         image_index: IMAGE_NONE_INDEX,
         media_opacity: 1.0,
+        backdrop_blur: 0.0,
     }
-    arena.meta.push(meta)
+    arena.meta.push(move meta)
     arena.spec.push(spec)
     arena.boxes.push(LayoutBox.zero())
     arena.labels.push("")
     arena.text_values.push("")
     arena.text_cursors.push(0u64)
+    arena.text_anchors.push(0u64)
+    arena.text_scroll_x.push(0.0)
+    arena.text_cache_meta.push(TextCacheMeta.empty())
+    arena.cached_lines.push(Vec.with_capacity<TextLine>(0))
     arena.frame_flags.push(NodeFrameFlags.zero())
     let id = NodeId { index: idx_u32, generation: 1u32 }
     if key_hash != 0u64 {
@@ -460,10 +504,11 @@ pub fn SlabArena.mark_dirty_layout(mut arena: SlabArena, start_idx: u32) {
         if idx >= arena.meta.len() { break }
         let m = SlabArena.get_meta(arena, idx)
         if !m.alive { break }
+        let parent_cur = m.parent
         if !m.dirty_layout {
-            let _ = SlabArena.set_meta_slot(mut arena, idx, NodeMeta { dirty_layout: true, dirty_paint: true, ..m })
+            let _ = SlabArena.set_meta_slot(mut arena, idx, move NodeMeta { dirty_layout: true, dirty_paint: true, ..m })
         }
-        cur = m.parent
+        cur = parent_cur
         guard += 1
     }
 }
@@ -471,7 +516,7 @@ pub fn SlabArena.mark_dirty_layout(mut arena: SlabArena, start_idx: u32) {
 /// Clears child links on `idx` before re-attaching retained children on the new frame.
 pub fn SlabArena.reset_children(mut arena: SlabArena, idx: u64) {
     let m = SlabArena.get_meta(arena, idx)
-    let _ = SlabArena.set_meta_slot(mut arena, idx, NodeMeta {
+    let _ = SlabArena.set_meta_slot(mut arena, idx, move NodeMeta {
         first_child: NODE_NONE_INDEX,
         last_child: NODE_NONE_INDEX,
         ..m
@@ -485,14 +530,14 @@ pub fn SlabArena.append_child(mut arena: SlabArena, parent_idx: u32, child_idx: 
     let pm = SlabArena.get_meta(arena, p_i)
     let cm = SlabArena.get_meta(arena, c_i)
 
-    let _ = SlabArena.set_meta_slot(mut arena, c_i, NodeMeta {
+    let _ = SlabArena.set_meta_slot(mut arena, c_i, move NodeMeta {
         parent: parent_idx,
         next_sibling: NODE_NONE_INDEX,
         ..cm
     })
 
     if pm.first_child == NODE_NONE_INDEX {
-        let _ = SlabArena.set_meta_slot(mut arena, p_i, NodeMeta {
+        let _ = SlabArena.set_meta_slot(mut arena, p_i, move NodeMeta {
             first_child: child_idx,
             last_child: child_idx,
             ..pm
@@ -500,8 +545,8 @@ pub fn SlabArena.append_child(mut arena: SlabArena, parent_idx: u32, child_idx: 
     } else {
         let prev_last = pm.last_child.to_u64()
         let lm = SlabArena.get_meta(arena, prev_last)
-        let _ = SlabArena.set_meta_slot(mut arena, prev_last, NodeMeta { next_sibling: child_idx, ..lm })
-        let _ = SlabArena.set_meta_slot(mut arena, p_i, NodeMeta { last_child: child_idx, ..pm })
+        let _ = SlabArena.set_meta_slot(mut arena, prev_last, move NodeMeta { next_sibling: child_idx, ..lm })
+        let _ = SlabArena.set_meta_slot(mut arena, p_i, move NodeMeta { last_child: child_idx, ..pm })
     }
 }
 
@@ -513,7 +558,7 @@ pub fn SlabArena.free_slot(mut arena: SlabArena, id: NodeId) -> bool {
     if m.key_hash != 0u64 {
         let _ = arena.key_to_node.remove(m.key_hash)
     }
-    let _ = SlabArena.set_meta_slot(mut arena, idx, NodeMeta {
+    let _ = SlabArena.set_meta_slot(mut arena, idx, move NodeMeta {
         alive: false,
         parent: NODE_NONE_INDEX,
         first_child: NODE_NONE_INDEX,
@@ -522,6 +567,8 @@ pub fn SlabArena.free_slot(mut arena: SlabArena, id: NodeId) -> bool {
         key_hash: 0u64,
         ..m
     })
+    arena.text_cache_meta[idx] = TextCacheMeta.empty()
+    arena.cached_lines[idx].clear()
     arena.free_slots.push(id.index)
     if arena.live_count > 0 {
         arena.live_count -= 1

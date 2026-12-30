@@ -847,3 +847,346 @@ test "encode_frame_packet sanitizes non-finite floats and overflowing PathCmd ra
         assert false
     }
 }
+
+test "EventBatch wire roundtrip covers EV_FRAME_TICK, preference flags, and rejects invalid dt_ms" {
+    let evs: Vec<hemoui_core.HostEvent> = [
+        hemoui_core.HostEvent.FrameTick { dt_ms: 16.5 },
+    ]
+    let buf = std.bytes.Bytes.new()
+    encode_event_batch(evs.view_of(), BATCH_FLAG_REDUCED_MOTION | BATCH_FLAG_REDUCED_TRANSPARENCY, mut buf)
+
+    let decoded: Vec<hemoui_core.HostEvent> = []
+    let hdr = decode_event_batch(buf.view_of(), mut decoded)?
+    assert (hdr.flags & BATCH_FLAG_REDUCED_MOTION) != 0u16
+    assert (hdr.flags & BATCH_FLAG_REDUCED_TRANSPARENCY) != 0u16
+    assert decoded.len() == 1
+    if decoded[0] is .FrameTick { dt_ms } {
+        assert dt_ms == 16.5
+    } else {
+        assert false
+    }
+
+    // Negative dt_ms must fail WireError.NonFiniteFloat
+    let neg_evs: Vec<hemoui_core.HostEvent> = [
+        hemoui_core.HostEvent.FrameTick { dt_ms: -1.0 },
+    ]
+    encode_event_batch(neg_evs.view_of(), 0u16, mut buf)
+    assert (try decode_event_batch(buf.view_of(), mut decoded)) == .Err(WireError.NonFiniteFloat)
+
+    // NaN dt_ms must fail WireError.NonFiniteFloat
+    let nan_evs: Vec<hemoui_core.HostEvent> = [
+        hemoui_core.HostEvent.FrameTick { dt_ms: std.f32.NAN },
+    ]
+    encode_event_batch(nan_evs.view_of(), 0u16, mut buf)
+    assert (try decode_event_batch(buf.view_of(), mut decoded)) == .Err(WireError.NonFiniteFloat)
+}
+
+priv fn step_motion_session(mut session: WebSession, anim_style: hemoui_core.StyleId) -> u32 needs { hemoui_core.TextEngine } fails { hemoui_core.UiError } {
+    WebSession.step(mut session) { mut s =>
+        let _ = hemoui_core.UiRuntime.begin_frame(mut s.runtime, s.window, s.viewport)
+        let _ = hemoui_core.UiRuntime.button(
+            mut s.runtime,
+            1u64,
+            "Hover",
+            anim_style,
+            hemoui_core.LayoutSpec.fixed(120.0, 40.0),
+            false,
+        )
+        hemoui_core.UiRuntime.end_frame(mut s.runtime)?
+        false
+    }?
+}
+
+test "WebSession FrameTick advances motion, clears FRAME_FLAG_NEEDS_REDRAW on settle, and respects reduced_motion" {
+    provide { hemoui_core.TextEngine.Fixed } {
+        let session = WebSession.new(400.0, 300.0, 1.0)
+        let anim_style = hemoui_core.StyleSheet.insert_animated(
+            mut session.runtime.styles,
+            move hemoui_core.StyleRule {
+                base: hemoui_core.StateSlot.with_bg(
+                    hemoui_core.StateSlot.empty(),
+                    hemoui_core.Color.rgb(10u8, 20u8, 30u8),
+                ),
+                hover: hemoui_core.StateSlot.with_bg(
+                    hemoui_core.StateSlot.empty(),
+                    hemoui_core.Color.rgb(200u8, 210u8, 220u8),
+                ),
+                active: hemoui_core.StateSlot.empty(),
+                focus_visible: hemoui_core.StateSlot.empty(),
+                disabled: hemoui_core.StateSlot.empty(),
+            },
+            hemoui_core.TransitionSpec.snap(),
+        )
+
+        // Frame 1 (initial mount): needs_redraw clears after step so idle Frame 2 has 0
+        let _ = step_motion_session(mut session, anim_style)?
+        let _ = step_motion_session(mut session, anim_style)?
+        let f_idle = decode_frame_packet(session.frame_out.view_of())?
+        assert (f_idle.header.flags & FRAME_FLAG_NEEDS_REDRAW) == 0u16
+
+        // Hover triggers animation -> FRAME_FLAG_NEEDS_REDRAW becomes set
+        let ev_buf = std.bytes.Bytes.new()
+        let hover_evs: Vec<hemoui_core.HostEvent> = [
+            hemoui_core.HostEvent.PointerMove {
+                window: hemoui_core.WindowId.primary(),
+                pos: hemoui_core.Point { x: 20.0, y: 20.0 },
+                mods: hemoui_core.Modifiers.none(),
+            },
+        ]
+        encode_event_batch(hover_evs.view_of(), 0u16, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut session, ev_buf.view_of())?
+        let _ = step_motion_session(mut session, anim_style)?
+        let f2 = decode_frame_packet(session.frame_out.view_of())?
+        assert (f2.header.flags & FRAME_FLAG_NEEDS_REDRAW) != 0u16
+
+        // EV_FRAME_TICK advances animation; when settled, FRAME_FLAG_NEEDS_REDRAW MUST be 0
+        let tick_evs: Vec<hemoui_core.HostEvent> = [
+            hemoui_core.HostEvent.FrameTick { dt_ms: 40.0 },
+        ]
+        let settled = false
+        for _ in 0..16 {
+            encode_event_batch(tick_evs.view_of(), 0u16, mut ev_buf)
+            let _ = WebSession.push_event_bytes(mut session, ev_buf.view_of())?
+            // FrameTick alone must NOT set s.needs_redraw before step
+            assert !session.needs_redraw
+            let _ = step_motion_session(mut session, anim_style)?
+            let fk = decode_frame_packet(session.frame_out.view_of())?
+            if (fk.header.flags & FRAME_FLAG_NEEDS_REDRAW) == 0u16 {
+                settled = true
+                break
+            }
+        }
+        assert settled
+
+        // Un-hover to start new transition, then send BATCH_FLAG_REDUCED_MOTION | BATCH_FLAG_REDUCED_TRANSPARENCY
+        let unhover_evs: Vec<hemoui_core.HostEvent> = [
+            hemoui_core.HostEvent.PointerMove {
+                window: hemoui_core.WindowId.primary(),
+                pos: hemoui_core.Point { x: 350.0, y: 250.0 },
+                mods: hemoui_core.Modifiers.none(),
+            },
+        ]
+        encode_event_batch(unhover_evs.view_of(), 0u16, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut session, ev_buf.view_of())?
+        let _ = step_motion_session(mut session, anim_style)?
+        let f_mid = decode_frame_packet(session.frame_out.view_of())?
+        assert (f_mid.header.flags & FRAME_FLAG_NEEDS_REDRAW) != 0u16
+
+        let empty_evs: Vec<hemoui_core.HostEvent> = []
+        encode_event_batch(empty_evs.view_of(), BATCH_FLAG_REDUCED_MOTION | BATCH_FLAG_REDUCED_TRANSPARENCY, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut session, ev_buf.view_of())?
+        assert session.runtime.reduced_motion
+        assert session.runtime.reduced_transparency
+        let _ = step_motion_session(mut session, anim_style)?
+        let f_snapped = decode_frame_packet(session.frame_out.view_of())?
+        assert !hemoui_core.UiRuntime.needs_redraw(session.runtime)
+        let snapped_r: u8 = 255u8
+        for i in 0..f_snapped.render_ops.len() {
+            if f_snapped.render_ops[i] is .FillRect { color, .. } {
+                snapped_r = color.r
+            }
+        }
+        assert snapped_r == 10u8
+
+        // Subsequent FrameTick sees zero active motion and clears FRAME_FLAG_NEEDS_REDRAW
+        encode_event_batch(tick_evs.view_of(), BATCH_FLAG_REDUCED_MOTION | BATCH_FLAG_REDUCED_TRANSPARENCY, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut session, ev_buf.view_of())?
+        let _ = step_motion_session(mut session, anim_style)?
+        let f_after_snap = decode_frame_packet(session.frame_out.view_of())?
+        assert (f_after_snap.header.flags & FRAME_FLAG_NEEDS_REDRAW) == 0u16
+    }
+}
+
+test "FramePacket roundtrips and sanitizes M3 FillGradientRect, TopHighlight, and BackdropBlur ops" {
+    provide { hemoui_core.TextEngine.Fixed } {
+        let rt = hemoui_core.UiRuntime.with_capacity(16)
+        let _ = hemoui_core.UiRuntime.begin_frame(mut rt, hemoui_core.WindowId.primary(), hemoui_core.Size { w: 400.0, h: 300.0 })
+        // Push valid + out-of-range/NaN ops to verify encode sanitization never fails decode
+        rt.render_list.ops.push(hemoui_core.RenderOp.BackdropBlur {
+            rect: hemoui_core.Rect { x: 10.0, y: 20.0, w: 180.0, h: 90.0 },
+            radius: 12.0,
+            blur: 14.0,
+            tint: hemoui_core.Color.rgba(10u8, 20u8, 30u8, 128u8),
+        })
+        rt.render_list.ops.push(hemoui_core.RenderOp.FillGradientRect {
+            rect: hemoui_core.Rect { x: 10.0, y: 20.0, w: 180.0, h: 90.0 },
+            color_start: hemoui_core.Color.rgba(30u8, 60u8, 120u8, 220u8),
+            color_end: hemoui_core.Color.rgba(60u8, 120u8, 220u8, 220u8),
+            angle_deg: 135.0,
+            radius: 12.0,
+        })
+        rt.render_list.ops.push(hemoui_core.RenderOp.TopHighlight {
+            rect: hemoui_core.Rect { x: 10.0, y: 20.0, w: 180.0, h: 90.0 },
+            color: hemoui_core.Color.rgba(255u8, 255u8, 255u8, 72u8),
+            radius: 12.0,
+        })
+        // Sanitized op: NaN angle/radius/blur and blur > MAX_BACKDROP_BLUR must sanitize cleanly
+        rt.render_list.ops.push(hemoui_core.RenderOp.BackdropBlur {
+            rect: hemoui_core.Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 },
+            radius: -4.0,
+            blur: 999.0,
+            tint: hemoui_core.Color.transparent(),
+        })
+        rt.render_list.ops.push(hemoui_core.RenderOp.FillGradientRect {
+            rect: hemoui_core.Rect { x: 0.0, y: 0.0, w: 100.0, h: 50.0 },
+            color_start: hemoui_core.Color.white(),
+            color_end: hemoui_core.Color.black(),
+            angle_deg: std.f32.NAN,
+            radius: -2.0,
+        })
+
+        let pkt = std.bytes.Bytes.new()
+        encode_frame_packet(
+            rt,
+            hemoui_core.Size { w: 400.0, h: 300.0 },
+            FrameEncodeOptions.incremental(),
+            mut pkt,
+        )
+        let decoded = decode_frame_packet(pkt.view_of())?
+        assert decoded.render_ops.len() == 5
+
+        let saw_blur = false
+        let saw_grad = false
+        let saw_hl = false
+        let saw_clamped_blur = false
+        let saw_sanitized_grad = false
+        for i in 0..decoded.render_ops.len() {
+            match decoded.render_ops[i] {
+                hemoui_core.RenderOp.BackdropBlur { rect, radius, blur, tint } => {
+                    if rect.x == 10.0 && blur == 14.0 && radius == 12.0 && tint.a == 128u8 {
+                        saw_blur = true
+                    } else if rect.x == 0.0 && radius == 0.0 && blur == MAX_BACKDROP_BLUR {
+                        saw_clamped_blur = true
+                    }
+                }
+                hemoui_core.RenderOp.FillGradientRect { rect, color_start, color_end, angle_deg, radius } => {
+                    if rect.x == 10.0 && angle_deg == 135.0 && radius == 12.0 && color_start.r == 30u8 && color_end.b == 220u8 {
+                        saw_grad = true
+                    } else if rect.x == 0.0 && angle_deg == 180.0 && radius == 0.0 {
+                        saw_sanitized_grad = true
+                    }
+                }
+                hemoui_core.RenderOp.TopHighlight { rect, color, radius } => {
+                    if rect.x == 10.0 && color.a == 72u8 && radius == 12.0 {
+                        saw_hl = true
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert saw_blur && saw_grad && saw_hl && saw_clamped_blur && saw_sanitized_grad
+    }
+}
+
+test "FramePacket decoder rejects invalid, negative, non-finite, and oversized M3 ops" {
+    let empty = std.bytes.Bytes.new()
+
+    // 1. FillGradientRect non-finite angle_deg -> NonFiniteFloat
+    let g_nan = std.bytes.Bytes.new()
+    g_nan.push_byte(OP_FILL_GRADIENT_RECT)
+    push_test_rect(mut g_nan, 0.0, 0.0, 100.0, 40.0)
+    g_nan.push_u32_le(0xFFFFFFFFu32)
+    g_nan.push_u32_le(0xFF000000u32)
+    g_nan.push_u32_le(std.f32.NAN.to_bits())
+    g_nan.push_u32_le(4.0f32.to_bits())
+    assert (try decode_frame_packet(build_minimal_frame_packet(g_nan, empty, 1u32, 0u32).view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 2. FillGradientRect negative radius -> NonFiniteFloat
+    let g_neg = std.bytes.Bytes.new()
+    g_neg.push_byte(OP_FILL_GRADIENT_RECT)
+    push_test_rect(mut g_neg, 0.0, 0.0, 100.0, 40.0)
+    g_neg.push_u32_le(0xFFFFFFFFu32)
+    g_neg.push_u32_le(0xFF000000u32)
+    g_neg.push_u32_le(180.0f32.to_bits())
+    g_neg.push_u32_le((-1.0f32).to_bits())
+    assert (try decode_frame_packet(build_minimal_frame_packet(g_neg, empty, 1u32, 0u32).view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 3. TopHighlight negative radius -> NonFiniteFloat
+    let h_neg = std.bytes.Bytes.new()
+    h_neg.push_byte(OP_TOP_HIGHLIGHT)
+    push_test_rect(mut h_neg, 0.0, 0.0, 100.0, 40.0)
+    h_neg.push_u32_le(0x40FFFFFFu32)
+    h_neg.push_u32_le((-0.5f32).to_bits())
+    assert (try decode_frame_packet(build_minimal_frame_packet(h_neg, empty, 1u32, 0u32).view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 4. BackdropBlur blur > MAX_BACKDROP_BLUR -> LimitExceeded
+    let b_over = std.bytes.Bytes.new()
+    b_over.push_byte(OP_BACKDROP_BLUR)
+    push_test_rect(mut b_over, 0.0, 0.0, 100.0, 40.0)
+    b_over.push_u32_le(8.0f32.to_bits())
+    b_over.push_u32_le((MAX_BACKDROP_BLUR + 1.0).to_bits())
+    b_over.push_u32_le(0u32)
+    assert (try decode_frame_packet(build_minimal_frame_packet(b_over, empty, 1u32, 0u32).view_of())) is .Err(WireError.LimitExceeded)
+
+    // 5. BackdropBlur negative blur -> NonFiniteFloat
+    let b_neg = std.bytes.Bytes.new()
+    b_neg.push_byte(OP_BACKDROP_BLUR)
+    push_test_rect(mut b_neg, 0.0, 0.0, 100.0, 40.0)
+    b_neg.push_u32_le(8.0f32.to_bits())
+    b_neg.push_u32_le((-2.0f32).to_bits())
+    b_neg.push_u32_le(0u32)
+    assert (try decode_frame_packet(build_minimal_frame_packet(b_neg, empty, 1u32, 0u32).view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 6. BackdropBlur truncated tint -> Truncated
+    let b_trunc = std.bytes.Bytes.new()
+    b_trunc.push_byte(OP_BACKDROP_BLUR)
+    push_test_rect(mut b_trunc, 0.0, 0.0, 100.0, 40.0)
+    b_trunc.push_u32_le(8.0f32.to_bits())
+    b_trunc.push_u32_le(10.0f32.to_bits())
+    assert (try decode_frame_packet(build_minimal_frame_packet(b_trunc, empty, 1u32, 0u32).view_of())) is .Err(WireError.Truncated)
+}
+
+test "WebSession.step clears FRAME_FLAG_NEEDS_REDRAW immediately on non-tick events and mid-flight modal close" {
+    provide { hemoui_core.TextEngine.Fixed } {
+        let s = WebSession.new(400.0, 300.0, 1.0)
+        let modal_style = hemoui_core.StyleSheet.insert(
+            mut s.runtime.styles,
+            move hemoui_core.StyleRule.plain(hemoui_core.Color.rgb(20u8, 24u8, 36u8), hemoui_core.Color.white()),
+        )
+        let modal_open = true
+
+        // Open modal and advance one tick so POP.enter spring is actively animating -> NEEDS_REDRAW set
+        let _ = WebSession.step_dt(mut s, 0.0) { mut ws =>
+            let _ = hemoui_core.UiRuntime.begin_frame(mut ws.runtime, ws.window, ws.viewport)
+            let _ = hemoui_core.UiRuntime.column(mut ws.runtime, 1u64, hemoui_core.StyleId.default_id(), hemoui_core.LayoutSpec.fixed(400.0, 300.0)) { mut root =>
+                if modal_open {
+                    let _ = hemoui_core.UiRuntime.overlay(
+                        mut root,
+                        2u64,
+                        hemoui_core.OverlayOptions.modal(100),
+                        modal_style,
+                        hemoui_core.LayoutSpec.fixed_width(200.0),
+                    ) { mut o =>
+                        let _ = hemoui_core.UiRuntime.surface(mut o, 3u64, modal_style, hemoui_core.LayoutSpec.fixed(160.0, 80.0))
+                    }?
+                }
+            }?
+            hemoui_core.UiRuntime.end_frame(mut ws.runtime)?
+            false
+        }?
+        let f_anim = decode_frame_packet(s.frame_out.view_of())?
+        assert (f_anim.header.flags & FRAME_FLAG_NEEDS_REDRAW) != 0u16
+
+        // Push a non-tick key event AND close the modal mid-flight on the very same step -> 0 extra rAFs!
+        let ev_buf = std.bytes.Bytes.new()
+        let evs: Vec<hemoui_core.HostEvent> = [
+            hemoui_core.HostEvent.KeyDown {
+                window: hemoui_core.WindowId.primary(),
+                key: .Escape,
+                mods: hemoui_core.Modifiers.none(),
+                repeat: false,
+            },
+        ]
+        encode_event_batch(evs.view_of(), 0u16, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut s, ev_buf.view_of())?
+        modal_open = false
+        let _ = WebSession.step(mut s) { mut ws =>
+            let _ = hemoui_core.UiRuntime.begin_frame(mut ws.runtime, ws.window, ws.viewport)
+            let _ = hemoui_core.UiRuntime.column(mut ws.runtime, 1u64, hemoui_core.StyleId.default_id(), hemoui_core.LayoutSpec.fixed(400.0, 300.0)) { mut _root => }?
+            hemoui_core.UiRuntime.end_frame(mut ws.runtime)?
+            false
+        }?
+        let f_closed = decode_frame_packet(s.frame_out.view_of())?
+        assert (f_closed.header.flags & FRAME_FLAG_NEEDS_REDRAW) == 0u16
+    }
+}

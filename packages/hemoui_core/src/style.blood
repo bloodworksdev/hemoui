@@ -2,9 +2,9 @@ namespace hemoui_core
 
 /// Optional visual overrides for one interaction state slot (`base`, `hover`, `active`,
 /// `focus_visible`, `disabled`). Supports full background, foreground/text color (`hover_color`),
-/// border color & width (`hover_border`), corner radius, shadow, opacity, and typography
-/// (`font_size`, `font_weight`, `mono`).
-@derive(Copy, Eq)
+/// border color & width (`hover_border`), corner radius, shadow, opacity, gradients, 1px top
+/// highlights, backdrop blur, and typography (`font_size`, `font_weight`, `mono`).
+@derive(Eq)
 pub struct StateSlot {
     pub has_bg: bool
     pub bg: Color
@@ -28,6 +28,14 @@ pub struct StateSlot {
     pub font_weight: u16
     pub has_mono: bool
     pub mono: bool
+    pub has_gradient: bool
+    pub grad_start: Color
+    pub grad_end: Color
+    pub grad_angle_deg: f32
+    pub has_top_highlight: bool
+    pub top_highlight: Color
+    pub has_backdrop_blur: bool
+    pub backdrop_blur: f32
 }
 
 pub fn StateSlot.empty() -> StateSlot {
@@ -54,6 +62,14 @@ pub fn StateSlot.empty() -> StateSlot {
         font_weight: 500u16,
         has_mono: false,
         mono: false,
+        has_gradient: false,
+        grad_start: Color.transparent(),
+        grad_end: Color.transparent(),
+        grad_angle_deg: 180.0,
+        has_top_highlight: false,
+        top_highlight: Color.transparent(),
+        has_backdrop_blur: false,
+        backdrop_blur: 0.0,
     }
 }
 
@@ -93,6 +109,26 @@ pub fn StateSlot.with_font(s: StateSlot, size: f32, weight: u16) -> StateSlot {
 
 pub fn StateSlot.with_mono(s: StateSlot, mono: bool) -> StateSlot {
     StateSlot { has_mono: true, mono: mono, ..s }
+}
+
+pub fn StateSlot.with_gradient(s: StateSlot, start: Color, end: Color, angle_deg: f32) -> StateSlot {
+    let safe_angle = if angle_deg.is_finite() { angle_deg } else { 180.0 }
+    StateSlot {
+        has_gradient: true,
+        grad_start: start,
+        grad_end: end,
+        grad_angle_deg: safe_angle,
+        ..s
+    }
+}
+
+pub fn StateSlot.with_top_highlight(s: StateSlot, color: Color) -> StateSlot {
+    StateSlot { has_top_highlight: true, top_highlight: color, ..s }
+}
+
+pub fn StateSlot.with_backdrop_blur(s: StateSlot, radius: f32) -> StateSlot {
+    let safe_r = if radius.is_finite() { clamp_f32(radius, 0.0, MAX_BACKDROP_BLUR) } else { 0.0 }
+    StateSlot { has_backdrop_blur: true, backdrop_blur: safe_r, ..s }
 }
 
 /// Complete interactive style definition stored persistently in `StyleSheet`.
@@ -159,7 +195,7 @@ pub fn InteractionFlags.none() -> InteractionFlags {
 }
 
 /// Final resolved paint properties for a node on a given frame.
-@derive(Copy, Eq)
+@derive(Eq)
 pub struct ResolvedStyle {
     pub bg: Color
     pub fg: Color
@@ -174,9 +210,24 @@ pub struct ResolvedStyle {
     pub font_size: f32
     pub font_weight: u16
     pub mono: bool
+    pub has_gradient: bool
+    pub grad_start: Color
+    pub grad_end: Color
+    pub grad_angle_deg: f32
+    pub has_top_highlight: bool
+    pub top_highlight: Color
+    pub has_backdrop_blur: bool
+    pub backdrop_blur: f32
 }
 
 priv fn apply_slot(cur: ResolvedStyle, slot: StateSlot) -> ResolvedStyle {
+    let next_has_grad = if slot.has_gradient {
+        true
+    } else if slot.has_bg {
+        false
+    } else {
+        cur.has_gradient
+    }
     ResolvedStyle {
         bg: if slot.has_bg { slot.bg } else { cur.bg },
         fg: if slot.has_fg { slot.fg } else { cur.fg },
@@ -191,6 +242,14 @@ priv fn apply_slot(cur: ResolvedStyle, slot: StateSlot) -> ResolvedStyle {
         font_size: if slot.has_font_size { slot.font_size } else { cur.font_size },
         font_weight: if slot.has_font_weight { slot.font_weight } else { cur.font_weight },
         mono: if slot.has_mono { slot.mono } else { cur.mono },
+        has_gradient: next_has_grad,
+        grad_start: if slot.has_gradient { slot.grad_start } else { cur.grad_start },
+        grad_end: if slot.has_gradient { slot.grad_end } else { cur.grad_end },
+        grad_angle_deg: if slot.has_gradient { slot.grad_angle_deg } else { cur.grad_angle_deg },
+        has_top_highlight: if slot.has_top_highlight { true } else { cur.has_top_highlight },
+        top_highlight: if slot.has_top_highlight { slot.top_highlight } else { cur.top_highlight },
+        has_backdrop_blur: if slot.has_backdrop_blur { true } else { cur.has_backdrop_blur },
+        backdrop_blur: if slot.has_backdrop_blur { slot.backdrop_blur } else { cur.backdrop_blur },
     }
 }
 
@@ -210,6 +269,14 @@ pub fn resolve_rule(rule: StyleRule, flags: InteractionFlags) -> ResolvedStyle {
         font_size: 14.0,
         font_weight: 500u16,
         mono: false,
+        has_gradient: false,
+        grad_start: Color.transparent(),
+        grad_end: Color.transparent(),
+        grad_angle_deg: 180.0,
+        has_top_highlight: false,
+        top_highlight: Color.transparent(),
+        has_backdrop_blur: false,
+        backdrop_blur: 0.0,
     }
     let out = apply_slot(init, rule.base)
     if flags.disabled {
@@ -231,6 +298,9 @@ pub fn resolve_rule(rule: StyleRule, flags: InteractionFlags) -> ResolvedStyle {
             fg: Color.with_opacity(out.fg, out.opacity),
             border_color: Color.with_opacity(out.border_color, out.opacity),
             shadow_color: Color.with_opacity(out.shadow_color, out.opacity),
+            grad_start: Color.with_opacity(out.grad_start, out.opacity),
+            grad_end: Color.with_opacity(out.grad_end, out.opacity),
+            top_highlight: Color.with_opacity(out.top_highlight, out.opacity),
             ..out
         }
     }
@@ -240,11 +310,16 @@ pub fn resolve_rule(rule: StyleRule, flags: InteractionFlags) -> ResolvedStyle {
 /// Persistent style arena handing out stable `StyleId`s that outlive individual frames.
 pub struct StyleSheet {
     priv rules: Vec<StyleRule>
+    priv transitions: Vec<TransitionSpec>
 }
 
 pub fn StyleSheet.new() -> StyleSheet {
-    let sheet = StyleSheet { rules: Vec.with_capacity<StyleRule>(32) }
+    let sheet = StyleSheet {
+        rules: Vec.with_capacity<StyleRule>(32),
+        transitions: Vec.with_capacity<TransitionSpec>(32),
+    }
     sheet.rules.push(StyleRule.plain(Color.transparent(), Color.black()))
+    sheet.transitions.push(TransitionSpec.none())
     sheet
 }
 
@@ -255,7 +330,31 @@ pub fn StyleSheet.len(sheet: StyleSheet) -> u64 {
 pub fn StyleSheet.insert(mut sheet: StyleSheet, move rule: StyleRule) -> StyleId {
     let idx = sheet.rules.len().to_u32()
     sheet.rules.push(move rule)
+    sheet.transitions.push(TransitionSpec.none())
     StyleId { index: idx }
+}
+
+pub fn StyleSheet.insert_animated(mut sheet: StyleSheet, move rule: StyleRule, spec: TransitionSpec) -> StyleId {
+    let idx = sheet.rules.len().to_u32()
+    sheet.rules.push(move rule)
+    sheet.transitions.push(spec)
+    StyleId { index: idx }
+}
+
+pub fn StyleSheet.set_transition(mut sheet: StyleSheet, id: StyleId, spec: TransitionSpec) fails { UiError } {
+    let idx = id.index.to_u64()
+    if idx >= sheet.transitions.len() {
+        fail UiError.InvalidStyle
+    }
+    sheet.transitions[idx] = spec
+}
+
+pub fn StyleSheet.transition_of(sheet: StyleSheet, id: StyleId) -> TransitionSpec {
+    let idx = id.index.to_u64()
+    if idx < sheet.transitions.len() {
+        return sheet.transitions[idx]
+    }
+    TransitionSpec.none()
 }
 
 pub fn StyleSheet.update(mut sheet: StyleSheet, id: StyleId, move rule: StyleRule) fails { UiError } {

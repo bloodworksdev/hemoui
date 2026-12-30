@@ -12,9 +12,12 @@ pub const MAX_PATH_CMDS_PER_OP: u32 = 4096u32
 pub const MAX_PATH_CMDS_TOTAL: u32 = 65536u32
 pub const MAX_IMAGE_DIM: u32 = 4096u32
 pub const MAX_IMAGE_BYTES: u32 = 4194304u32
+pub const MAX_BACKDROP_BLUR: f32 = 64.0
 
 /// EventBatch header flags.
 pub const BATCH_FLAG_RESYNC_A11Y: u16 = 1u16
+pub const BATCH_FLAG_REDUCED_MOTION: u16 = 2u16
+pub const BATCH_FLAG_REDUCED_TRANSPARENCY: u16 = 4u16
 
 /// FramePacket header flags.
 pub const FRAME_FLAG_FULL_A11Y_RESET: u16 = 1u16
@@ -33,6 +36,7 @@ pub const EV_IME_COMMIT: u8 = 7u8
 pub const EV_IME_CANCEL: u8 = 8u8
 pub const EV_HTTP_RESPONSE: u8 = 9u8
 pub const EV_TIMER_FIRED: u8 = 10u8
+pub const EV_FRAME_TICK: u8 = 11u8
 
 /// MouseButton wire tags.
 pub const BTN_LEFT: u8 = 0u8
@@ -64,6 +68,9 @@ pub const OP_POP_CLIP: u8 = 4u8
 pub const OP_DRAW_TEXT: u8 = 5u8
 pub const OP_DRAW_PATH: u8 = 6u8
 pub const OP_DRAW_IMAGE: u8 = 7u8
+pub const OP_FILL_GRADIENT_RECT: u8 = 8u8
+pub const OP_TOP_HIGHLIGHT: u8 = 9u8
+pub const OP_BACKDROP_BLUR: u8 = 10u8
 
 /// PathCmd wire tags (Wasm -> JS).
 pub const PATH_MOVE_TO: u8 = 0u8
@@ -499,6 +506,10 @@ pub fn encode_event_batch(events: [hemoui_core.HostEvent], flags: u16, mut out: 
                 out.push_byte(EV_TIMER_FIRED)
                 out.push_u64_le(timer_id)
             },
+            .FrameTick { dt_ms } => {
+                out.push_byte(EV_FRAME_TICK)
+                push_f32_le(mut out, dt_ms)
+            },
         }
     }
 }
@@ -637,6 +648,12 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<hemoui_core.HostEvent>) -> Ev
         } else if tag == EV_TIMER_FIRED {
             let timer_id = read_u64(mut r)?
             out.push(hemoui_core.HostEvent.TimerFired { timer_id: timer_id })
+        } else if tag == EV_FRAME_TICK {
+            let dt_ms = read_f32(mut r)?
+            if dt_ms < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            out.push(hemoui_core.HostEvent.FrameTick { dt_ms: dt_ms })
         } else {
             fail WireError.InvalidTag
         }
@@ -793,6 +810,27 @@ pub fn encode_frame_packet(
                 out.push_u32_le(image.index)
                 push_f32_le(mut out, sanitize_nonneg(radius))
                 push_f32_le(mut out, sanitize_opacity(opacity))
+            },
+            .FillGradientRect { rect, color_start, color_end, angle_deg, radius } => {
+                out.push_byte(OP_FILL_GRADIENT_RECT)
+                push_rect(mut out, sanitize_rect(rect))
+                push_color(mut out, color_start)
+                push_color(mut out, color_end)
+                push_f32_le(mut out, sanitize_f32(angle_deg, 180.0))
+                push_f32_le(mut out, sanitize_nonneg(radius))
+            },
+            .TopHighlight { rect, color, radius } => {
+                out.push_byte(OP_TOP_HIGHLIGHT)
+                push_rect(mut out, sanitize_rect(rect))
+                push_color(mut out, color)
+                push_f32_le(mut out, sanitize_nonneg(radius))
+            },
+            .BackdropBlur { rect, radius, blur, tint } => {
+                out.push_byte(OP_BACKDROP_BLUR)
+                push_rect(mut out, sanitize_rect(rect))
+                push_f32_le(mut out, sanitize_nonneg(radius))
+                push_f32_le(mut out, hemoui_core.clamp_f32(sanitize_nonneg(blur), 0.0, MAX_BACKDROP_BLUR))
+                push_color(mut out, tint)
             },
         }
     }
@@ -1085,6 +1123,54 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
                 image: hemoui_core.ImageId { index: img_idx },
                 radius: radius,
                 opacity: opacity,
+            })
+        } else if tag == OP_FILL_GRADIENT_RECT {
+            let rect = read_rect(mut r)?
+            let color_start = read_color(mut r)?
+            let color_end = read_color(mut r)?
+            let angle_deg = read_f32(mut r)?
+            let radius = read_f32(mut r)?
+            if radius < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            render_ops.push(hemoui_core.RenderOp.FillGradientRect {
+                rect: rect,
+                color_start: color_start,
+                color_end: color_end,
+                angle_deg: angle_deg,
+                radius: radius,
+            })
+        } else if tag == OP_TOP_HIGHLIGHT {
+            let rect = read_rect(mut r)?
+            let color = read_color(mut r)?
+            let radius = read_f32(mut r)?
+            if radius < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            render_ops.push(hemoui_core.RenderOp.TopHighlight {
+                rect: rect,
+                color: color,
+                radius: radius,
+            })
+        } else if tag == OP_BACKDROP_BLUR {
+            let rect = read_rect(mut r)?
+            let radius = read_f32(mut r)?
+            if radius < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            let blur = read_f32(mut r)?
+            if blur < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            if blur > MAX_BACKDROP_BLUR {
+                fail WireError.LimitExceeded
+            }
+            let tint = read_color(mut r)?
+            render_ops.push(hemoui_core.RenderOp.BackdropBlur {
+                rect: rect,
+                radius: radius,
+                blur: blur,
+                tint: tint,
             })
         } else {
             fail WireError.InvalidTag

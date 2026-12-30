@@ -6,18 +6,24 @@ pub struct OverlayOptions {
     pub z_index: i32
     pub blocks_input: bool
     pub backdrop_dismiss: bool
+    pub backdrop_blur: f32
 }
 
 pub fn OverlayOptions.none() -> OverlayOptions {
-    OverlayOptions { z_index: 0, blocks_input: false, backdrop_dismiss: false }
+    OverlayOptions { z_index: 0, blocks_input: false, backdrop_dismiss: false, backdrop_blur: 0.0 }
 }
 
 pub fn OverlayOptions.modal(z_index: i32) -> OverlayOptions {
-    OverlayOptions { z_index: z_index, blocks_input: true, backdrop_dismiss: true }
+    OverlayOptions { z_index: z_index, blocks_input: true, backdrop_dismiss: true, backdrop_blur: 10.0 }
 }
 
 pub fn OverlayOptions.popover(z_index: i32) -> OverlayOptions {
-    OverlayOptions { z_index: z_index, blocks_input: false, backdrop_dismiss: true }
+    OverlayOptions { z_index: z_index, blocks_input: false, backdrop_dismiss: true, backdrop_blur: 0.0 }
+}
+
+pub fn OverlayOptions.with_blur(opts: OverlayOptions, blur: f32) -> OverlayOptions {
+    let safe = if blur.is_finite() { clamp_f32(blur, 0.0, MAX_BACKDROP_BLUR) } else { 0.0 }
+    OverlayOptions { backdrop_blur: safe, ..opts }
 }
 
 /// Global keyboard shortcut registration. Fires only in Stage 4 unless `override_text_input` is true.
@@ -92,6 +98,10 @@ pub struct ImageMeta {
 pub struct UiRuntime {
     pub arena: SlabArena
     pub styles: StyleSheet
+    pub motion: MotionStore
+    pub reduced_motion: bool
+    pub reduced_transparency: bool
+    pub has_active_motion: bool
     pub windows: Vec<WindowState>
     pub focused: NodeId
     pub hovered: NodeId
@@ -99,6 +109,7 @@ pub struct UiRuntime {
     pub active_button: Option<MouseButton>
     pub ime_active: bool
     pub ime_preedit: str
+    pub ime_cursor_byte: u64
     pub shortcuts: Vec<Shortcut>
     pub pending_cmds: Vec<HostCmd>
     pub render_list: RenderList
@@ -114,6 +125,10 @@ pub struct UiRuntime {
     priv key_stack: Vec<u64>
     priv overlay_scratch: Vec<u32>
     priv last_a11y_focus: NodeId
+    priv last_ime_node: NodeId
+    priv last_ime_rect: Rect
+    priv text_builder_scratch: std.text.Builder
+    priv a11y_string_pool: Vec<str>
     priv layout_passes: u64
 }
 
@@ -121,6 +136,10 @@ pub fn UiRuntime.with_capacity(node_cap: u64) -> UiRuntime {
     UiRuntime {
         arena: SlabArena.with_capacity(node_cap),
         styles: StyleSheet.new(),
+        motion: MotionStore.with_capacity(node_cap),
+        reduced_motion: false,
+        reduced_transparency: false,
+        has_active_motion: false,
         windows: Vec.with_capacity<WindowState>(4),
         focused: NodeId.none(),
         hovered: NodeId.none(),
@@ -128,6 +147,7 @@ pub fn UiRuntime.with_capacity(node_cap: u64) -> UiRuntime {
         active_button: .None,
         ime_active: false,
         ime_preedit: "",
+        ime_cursor_byte: 0u64,
         shortcuts: Vec.with_capacity<Shortcut>(16),
         pending_cmds: Vec.with_capacity<HostCmd>(16),
         render_list: RenderList.with_capacity(node_cap * 3, node_cap),
@@ -143,6 +163,10 @@ pub fn UiRuntime.with_capacity(node_cap: u64) -> UiRuntime {
         key_stack: Vec.with_capacity<u64>(32),
         overlay_scratch: Vec.with_capacity<u32>(16),
         last_a11y_focus: NodeId.none(),
+        last_ime_node: NodeId.none(),
+        last_ime_rect: Rect.zero(),
+        text_builder_scratch: std.text.Builder.with_capacity(128),
+        a11y_string_pool: Vec.with_capacity<str>(node_cap),
         layout_passes: 0u64,
     }
 }
@@ -153,6 +177,50 @@ pub fn UiRuntime.new() -> UiRuntime {
 
 pub fn UiRuntime.layout_pass_count(rt: UiRuntime) -> u64 {
     rt.layout_passes
+}
+
+pub fn UiRuntime.spring(
+    mut rt: UiRuntime,
+    id: NodeId,
+    channel: u16,
+    initial: f32,
+    target: f32,
+    spring: motion.Spring,
+    eps: f32,
+) -> f32 {
+    MotionStore.spring(
+        mut rt.motion,
+        id,
+        channel,
+        initial,
+        target,
+        spring,
+        eps,
+        rt.frame_number,
+        rt.reduced_motion,
+    )
+}
+
+pub fn UiRuntime.set_reduced_motion(mut rt: UiRuntime, reduced: bool) {
+    rt.reduced_motion = reduced
+    if reduced {
+        let _ = MotionStore.step(mut rt.motion, 0.0, rt.frame_number, true)
+        rt.has_active_motion = false
+    }
+}
+
+pub fn UiRuntime.set_reduced_transparency(mut rt: UiRuntime, reduced: bool) {
+    rt.reduced_transparency = reduced
+}
+
+pub fn UiRuntime.advance_motion(mut rt: UiRuntime, dt_ms: f32) -> bool {
+    let moving = MotionStore.step(mut rt.motion, dt_ms, rt.frame_number, rt.reduced_motion)
+    rt.has_active_motion = moving
+    moving
+}
+
+pub fn UiRuntime.needs_redraw(rt: UiRuntime) -> bool {
+    rt.has_active_motion || MotionStore.has_moving(rt.motion)
 }
 
 /// Returns the focus ID last diffed into `a11y_deltas` (used by hosts performing multi-pass reframes).
@@ -242,11 +310,29 @@ pub fn UiRuntime.text_value_of(rt: UiRuntime, id: NodeId) -> str {
     rt.arena.text_values[id.index.to_u64()].clone()
 }
 
+pub fn UiRuntime.text_cursor_of(rt: UiRuntime, id: NodeId) -> u64 {
+    if !SlabArena.is_alive(rt.arena, id) { return 0u64 }
+    let idx = id.index.to_u64()
+    clamp_char_boundary(rt.arena.text_values[idx], rt.arena.text_cursors[idx])
+}
+
+pub fn UiRuntime.text_selection_of(rt: UiRuntime, id: NodeId) -> (u64, u64) {
+    if !SlabArena.is_alive(rt.arena, id) { return (0u64, 0u64) }
+    let idx = id.index.to_u64()
+    let val = rt.arena.text_values[idx]
+    let cur = clamp_char_boundary(val, rt.arena.text_cursors[idx])
+    let anc = clamp_char_boundary(val, rt.arena.text_anchors[idx])
+    if anc <= cur { (anc, cur) } else { (cur, anc) }
+}
+
 pub fn UiRuntime.set_text_value(mut rt: UiRuntime, id: NodeId, text: str) {
     if !SlabArena.is_alive(rt.arena, id) { return }
     let idx = id.index.to_u64()
     rt.arena.text_values[idx] = text.clone()
     rt.arena.text_cursors[idx] = text.len()
+    rt.arena.text_anchors[idx] = text.len()
+    rt.arena.text_scroll_x[idx] = 0.0
+    rt.arena.text_cache_meta[idx].valid = false
     SlabArena.mark_dirty_layout(mut rt.arena, id.index)
 }
 
@@ -329,8 +415,8 @@ priv fn current_parent_key(rt: UiRuntime) -> u64 {
     rt.key_stack[rt.key_stack.len() - 1]
 }
 
-priv fn set_meta(mut arena: SlabArena, idx: u64, m: NodeMeta) {
-    let _ = SlabArena.set_meta_slot(mut arena, idx, m)
+priv fn set_meta(mut arena: SlabArena, idx: u64, move m: NodeMeta) {
+    let _ = SlabArena.set_meta_slot(mut arena, idx, move m)
 }
 
 priv fn set_spec(mut arena: SlabArena, idx: u64, s: LayoutSpec) {
@@ -367,11 +453,13 @@ priv fn upsert_node(
             || old_m.kind != kind
             || old_m.parent != parent_idx
             || old_spec != spec
+            || old_m.style_index != style.index
         let mut_paint = old_m.dirty_paint || old_m.style_index != style.index || old_m.disabled != disabled
 
         if has_label {
             if rt.arena.labels[idx] != label {
                 rt.arena.labels[idx] = label.clone()
+                rt.arena.text_cache_meta[idx].valid = false
                 mut_dirty = true
                 mut_paint = true
             }
@@ -397,6 +485,7 @@ priv fn upsert_node(
             ..old_m
         })
         if old_spec != spec {
+            rt.arena.text_cache_meta[idx].valid = false
             set_spec(mut rt.arena, idx, spec)
         }
         if mut_dirty && parent_idx != NODE_NONE_INDEX {
@@ -494,9 +583,21 @@ pub fn UiRuntime.push_container(
         false,
         "",
     )
-    let m = SlabArena.get_meta(rt.arena, id.index.to_u64())
+    let idx = id.index.to_u64()
+    let m = SlabArena.get_meta(rt.arena, idx)
+    if kind == KIND_OVERLAY {
+        let safe_blur = if overlay_options.backdrop_blur.is_finite() {
+            clamp_f32(overlay_options.backdrop_blur, 0.0, MAX_BACKDROP_BLUR)
+        } else {
+            0.0
+        }
+        if m.backdrop_blur != safe_blur {
+            set_meta(mut rt.arena, idx, move NodeMeta { backdrop_blur: safe_blur, dirty_paint: true, ..m })
+        }
+    }
+    let m_cur = SlabArena.get_meta(rt.arena, idx)
     rt.stack.push(id.index)
-    rt.key_stack.push(m.key_hash)
+    rt.key_stack.push(m_cur.key_hash)
     build_response(mut rt, id)
 }
 
@@ -777,7 +878,96 @@ pub fn UiRuntime.image_labeled(
 // Layout Solver (Dirty-Subtree Aware)
 // ============================================================================
 
-priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta], idx: u64) -> Size needs { TextEngine } {
+priv fn ensure_wrapped_cache(
+    mut arena: SlabArena,
+    idx: u64,
+    text: str,
+    wrap_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+    max_lines: u16,
+) needs { TextEngine } {
+    let t_len = text.len()
+    let t_hash = key_hash_str(0u64, text)
+    let meta = arena.text_cache_meta[idx]
+    if meta.valid
+        && meta.overflow == 2u8
+        && meta.max_lines == max_lines
+        && meta.font_weight == font_weight
+        && meta.mono == mono
+        && (meta.wrap_w - wrap_w).abs() <= 0.01
+        && (meta.font_size - font_size).abs() <= 0.01
+        && meta.text_len == t_len
+        && meta.text_hash == t_hash
+    {
+        return
+    }
+    let lines = std.mem.take(mut arena.cached_lines[idx])
+    layout_wrapped_lines(text, wrap_w, font_size, font_weight, mono, max_lines, mut lines)
+    arena.cached_lines[idx] = lines
+    arena.text_cache_meta[idx] = TextCacheMeta {
+        valid: true,
+        overflow: 2u8,
+        max_lines: max_lines,
+        font_weight: font_weight,
+        mono: mono,
+        ellip_truncated: false,
+        wrap_w: wrap_w,
+        font_size: font_size,
+        text_hash: t_hash,
+        text_len: t_len,
+        ellip_cut: 0u64,
+    }
+}
+
+priv fn ensure_ellipsis_cache(
+    mut arena: SlabArena,
+    idx: u64,
+    text: str,
+    max_w: f32,
+    font_size: f32,
+    font_weight: u16,
+    mono: bool,
+) -> (u64, bool) needs { TextEngine } {
+    let t_len = text.len()
+    let t_hash = key_hash_str(0u64, text)
+    let meta = arena.text_cache_meta[idx]
+    if meta.valid
+        && meta.overflow == 1u8
+        && meta.font_weight == font_weight
+        && meta.mono == mono
+        && (meta.wrap_w - max_w).abs() <= 0.01
+        && (meta.font_size - font_size).abs() <= 0.01
+        && meta.text_len == t_len
+        && meta.text_hash == t_hash
+    {
+        return (meta.ellip_cut, meta.ellip_truncated)
+    }
+    let (cut, trunc) = ellipsis_fit_end(text, max_w, font_size, font_weight, mono)
+    arena.text_cache_meta[idx] = TextCacheMeta {
+        valid: true,
+        overflow: 1u8,
+        max_lines: 0u16,
+        font_weight: font_weight,
+        mono: mono,
+        ellip_truncated: trunc,
+        wrap_w: max_w,
+        font_size: font_size,
+        text_hash: t_hash,
+        text_len: t_len,
+        ellip_cut: cut,
+    }
+    (cut, trunc)
+}
+
+priv fn measure_node_for_width(
+    mut arena: SlabArena,
+    styles: StyleSheet,
+    images: [ImageMeta],
+    idx: u64,
+    avail_w_hint: f32,
+) -> Size needs { TextEngine } {
     let m = SlabArena.get_meta(arena, idx)
     let sp = SlabArena.get_spec(arena, idx)
 
@@ -788,7 +978,38 @@ priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMet
             arena.labels[idx]
         }
         let resolved = StyleSheet.resolve(styles, StyleId { index: m.style_index }, InteractionFlags.none())
-        let measured = TextEngine.measure(content_txt, resolved.font_size)
+        let overflow = TextOverflow.from_u8(sp.text_overflow)
+        if m.kind == KIND_LABEL && overflow == .WordWrap {
+            let target_w = if sp.pref_w > 0.0 {
+                sp.pref_w
+            } else if avail_w_hint > 0.0 && avail_w_hint < 1000000.0 {
+                min_f32(avail_w_hint, sp.max_w)
+            } else {
+                sp.max_w
+            }
+            if target_w < 1000000.0 {
+                let wrap_w = max_f32(0.0, target_w - sp.pad_left - sp.pad_right)
+                ensure_wrapped_cache(mut arena, idx, content_txt, wrap_w, resolved.font_size, resolved.font_weight, resolved.mono, sp.max_lines)
+                let line_cnt = arena.cached_lines[idx].len()
+                let max_line_w: f32 = 0.0
+                for li in 0..line_cnt {
+                    max_line_w = max_f32(max_line_w, arena.cached_lines[idx][li].width)
+                }
+                let eff_lines = if line_cnt == 0u64 { 1u64 } else { line_cnt }
+                let line_h = max_f32(1.0, resolved.font_size * 1.4)
+                let w = if sp.pref_w > 0.0 { sp.pref_w } else { max_line_w + sp.pad_left + sp.pad_right }
+                let h = if sp.pref_h > 0.0 {
+                    sp.pref_h
+                } else {
+                    eff_lines.to_f64().to_f32() * line_h + sp.pad_top + sp.pad_bottom
+                }
+                return Size {
+                    w: clamp_f32(w, sp.min_w, sp.max_w),
+                    h: clamp_f32(h, sp.min_h, sp.max_h),
+                }
+            }
+        }
+        let measured = TextEngine.measure_styled(content_txt, resolved.font_size, resolved.font_weight, resolved.mono)
         let w = if sp.pref_w > 0.0 { sp.pref_w } else { measured.w + sp.pad_left + sp.pad_right }
         let h = if sp.pref_h > 0.0 { sp.pref_h } else { measured.h + sp.pad_top + sp.pad_bottom }
         return Size {
@@ -823,24 +1044,92 @@ priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMet
         }
     }
 
+    let self_w_bound = if sp.pref_w > 0.0 {
+        clamp_f32(sp.pref_w, sp.min_w, sp.max_w)
+    } else if avail_w_hint > 0.0 && avail_w_hint < 1000000.0 {
+        clamp_f32(avail_w_hint, sp.min_w, sp.max_w)
+    } else if sp.max_w < 1000000.0 {
+        sp.max_w
+    } else {
+        1000000.0
+    }
+    let child_avail_w = if self_w_bound < 1000000.0 {
+        max_f32(0.0, self_w_bound - sp.pad_left - sp.pad_right)
+    } else {
+        1000000.0
+    }
+
     let sum_w: f32 = 0.0
     let sum_h: f32 = 0.0
     let max_w: f32 = 0.0
     let max_h: f32 = 0.0
     let count: u64 = 0
-    let child = m.first_child
-    while child != NODE_NONE_INDEX {
-        let c_idx = child.to_u64()
-        let cm = SlabArena.get_meta(arena, c_idx)
-        if cm.kind != KIND_OVERLAY {
-            let cs = measure_node(mut arena, styles, images, c_idx)
-            sum_w += cs.w
-            sum_h += cs.h
-            max_w = max_f32(max_w, cs.w)
-            max_h = max_f32(max_h, cs.h)
-            count += 1
+
+    if m.kind == KIND_ROW {
+        let fixed_w: f32 = 0.0
+        let total_grow: f32 = 0.0
+        let child = m.first_child
+        while child != NODE_NONE_INDEX {
+            let c_idx = child.to_u64()
+            let cm = SlabArena.get_meta(arena, c_idx)
+            if cm.kind != KIND_OVERLAY {
+                let csp = SlabArena.get_spec(arena, c_idx)
+                if csp.flex_grow > 0.0 {
+                    total_grow += csp.flex_grow
+                } else {
+                    let cs = measure_node_for_width(mut arena, styles, images, c_idx, child_avail_w)
+                    fixed_w += cs.w
+                    sum_w += cs.w
+                    max_w = max_f32(max_w, cs.w)
+                    max_h = max_f32(max_h, cs.h)
+                }
+                count += 1
+            }
+            child = cm.next_sibling
         }
-        child = cm.next_sibling
+        let gaps_pre = if count > 1 { (count - 1).to_f64().to_f32() * sp.gap } else { 0.0 }
+        if total_grow > 0.0 {
+            let rem_w = if child_avail_w < 1000000.0 {
+                max_f32(0.0, child_avail_w - fixed_w - gaps_pre)
+            } else {
+                1000000.0
+            }
+            let c2 = m.first_child
+            while c2 != NODE_NONE_INDEX {
+                let c_idx = c2.to_u64()
+                let cm = SlabArena.get_meta(arena, c_idx)
+                if cm.kind != KIND_OVERLAY {
+                    let csp = SlabArena.get_spec(arena, c_idx)
+                    if csp.flex_grow > 0.0 {
+                        let gw = if rem_w < 1000000.0 {
+                            rem_w * (csp.flex_grow / total_grow)
+                        } else {
+                            1000000.0
+                        }
+                        let cs = measure_node_for_width(mut arena, styles, images, c_idx, gw)
+                        sum_w += cs.w
+                        max_w = max_f32(max_w, cs.w)
+                        max_h = max_f32(max_h, cs.h)
+                    }
+                }
+                c2 = cm.next_sibling
+            }
+        }
+    } else {
+        let child = m.first_child
+        while child != NODE_NONE_INDEX {
+            let c_idx = child.to_u64()
+            let cm = SlabArena.get_meta(arena, c_idx)
+            if cm.kind != KIND_OVERLAY {
+                let cs = measure_node_for_width(mut arena, styles, images, c_idx, child_avail_w)
+                sum_w += cs.w
+                sum_h += cs.h
+                max_w = max_f32(max_w, cs.w)
+                max_h = max_f32(max_h, cs.h)
+                count += 1
+            }
+            child = cm.next_sibling
+        }
     }
 
     let gaps = if count > 1 { (count - 1).to_f64().to_f32() * sp.gap } else { 0.0 }
@@ -884,10 +1173,10 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind != KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, images, ci)
                 if csp.flex_grow > 0.0 {
                     total_grow += csp.flex_grow
                 } else {
+                    let cs = measure_node_for_width(mut arena, styles, images, ci, inner_w)
                     fixed_w += cs.w
                 }
                 count += 1
@@ -903,7 +1192,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind == KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, images, ci)
+                let cs = measure_node_for_width(mut arena, styles, images, ci, box_w)
                 let ow = if cs.w > 0.0 { min_f32(cs.w, box_w) } else { box_w }
                 let oh = if cs.h > 0.0 { min_f32(cs.h, box_h) } else { box_h }
                 let ox = if csp.align == ALIGN_CENTER {
@@ -923,12 +1212,12 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
                 layout_node(mut arena, styles, images, ci, ox, oy, ow, oh)
             } else {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, images, ci)
                 let cw = if csp.flex_grow > 0.0 && total_grow > 0.0 {
                     rem_w * (csp.flex_grow / total_grow)
                 } else {
-                    cs.w
+                    measure_node_for_width(mut arena, styles, images, ci, inner_w).w
                 }
+                let cs = measure_node_for_width(mut arena, styles, images, ci, cw)
                 let ch = if sp.align == ALIGN_STRETCH { inner_h } else { min_f32(cs.h, inner_h) }
                 let cy = if sp.align == ALIGN_CENTER {
                     inner_y + max_f32(0.0, (inner_h - ch) * 0.5)
@@ -955,7 +1244,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind != KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, images, ci)
+                let cs = measure_node_for_width(mut arena, styles, images, ci, inner_w)
                 if csp.flex_grow > 0.0 {
                     total_grow += csp.flex_grow
                 } else {
@@ -976,7 +1265,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind == KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, images, ci)
+                let cs = measure_node_for_width(mut arena, styles, images, ci, box_w)
                 let ow = if cs.w > 0.0 { min_f32(cs.w, box_w) } else { box_w }
                 let oh = if cs.h > 0.0 { min_f32(cs.h, box_h) } else { box_h }
                 let ox = if csp.align == ALIGN_CENTER {
@@ -996,18 +1285,27 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
                 layout_node(mut arena, styles, images, ci, ox, oy, ow, oh)
             } else {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, images, ci)
-                let ch = if csp.flex_grow > 0.0 && total_grow > 0.0 {
-                    rem_h * (csp.flex_grow / total_grow)
-                } else {
-                    cs.h
-                }
+                let cs = measure_node_for_width(mut arena, styles, images, ci, inner_w)
                 let cw = if sp.align == ALIGN_STRETCH {
                     inner_w
                 } else if m.kind == KIND_SCROLL_VIEW {
                     cs.w
                 } else {
                     min_f32(cs.w, inner_w)
+                }
+                let eff_cs = if cm.kind == KIND_LABEL
+                    && TextOverflow.from_u8(csp.text_overflow) == .WordWrap
+                    && csp.pref_h == 0.0
+                    && (cw - inner_w).abs() > 0.01
+                {
+                    measure_node_for_width(mut arena, styles, images, ci, cw)
+                } else {
+                    cs
+                }
+                let ch = if csp.flex_grow > 0.0 && total_grow > 0.0 {
+                    rem_h * (csp.flex_grow / total_grow)
+                } else {
+                    eff_cs.h
                 }
                 let cx = if sp.align == ALIGN_CENTER {
                     inner_x - scroll_x + max_f32(0.0, (inner_w - cw) * 0.5)
@@ -1030,7 +1328,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
         while c != NODE_NONE_INDEX {
             let ci = c.to_u64()
             let cm = SlabArena.get_meta(arena, ci)
-            let cs = measure_node(mut arena, styles, images, ci)
+            let cs = measure_node_for_width(mut arena, styles, images, ci, inner_w)
             let cw = if m.kind == KIND_OVERLAY && cs.w > 0.0 { min_f32(cs.w, inner_w) } else { inner_w }
             let ch = if m.kind == KIND_OVERLAY && cs.h > 0.0 { min_f32(cs.h, inner_h) } else { inner_h }
             layout_node(mut arena, styles, images, ci, inner_x, inner_y, cw, ch)
@@ -1064,14 +1362,75 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta
 // RenderList & Semantic Accessibility Emission (Zero Steady-State Allocs)
 // ============================================================================
 
+@derive(Copy, Eq)
+priv struct PaintXform {
+    pub active: bool
+    pub scale: f32
+    pub ox: f32
+    pub oy: f32
+    pub alpha: f32
+}
+
+priv fn PaintXform.identity() -> PaintXform {
+    PaintXform { active: false, scale: 1.0, ox: 0.0, oy: 0.0, alpha: 1.0 }
+}
+
+priv fn xform_rect(r: Rect, xf: PaintXform) -> Rect {
+    if !xf.active { return r }
+    Rect {
+        x: xf.ox + (r.x - xf.ox) * xf.scale,
+        y: xf.oy + (r.y - xf.oy) * xf.scale,
+        w: r.w * xf.scale,
+        h: r.h * xf.scale,
+    }
+}
+
+priv fn xform_color(c: Color, xf: PaintXform) -> Color {
+    if !xf.active || xf.alpha >= 1.0 { return c }
+    Color.with_opacity(c, xf.alpha)
+}
+
+priv fn xform_len(v: f32, xf: PaintXform) -> f32 {
+    if !xf.active { return v }
+    v * xf.scale
+}
+
+priv fn xform_alpha(a: f32, xf: PaintXform) -> f32 {
+    if !xf.active { return a }
+    clamp_f32(a * xf.alpha, 0.0, 1.0)
+}
+
+priv fn push_a11y_str(mut astr: Vec<str>, mut pool: Vec<str>, s: str) -> u32 {
+    let idx = astr.len().to_u32()
+    if (try pool.pop()).ok() is .Some(prev) {
+        if prev == s {
+            astr.push(move prev)
+            return idx
+        }
+    }
+    astr.push(s.clone())
+    idx
+}
+
+priv fn maybe_emit_ime_area(mut rt: UiRuntime, id: NodeId, ime_rect: Rect) {
+    if rt.last_ime_node != id || rt.last_ime_rect != ime_rect {
+        rt.last_ime_node = id
+        rt.last_ime_rect = ime_rect
+        rt.pending_cmds.push(HostCmd.SetImeArea { window: rt.active_window, rect: ime_rect })
+    }
+}
+
 priv fn emit_node_paint(
-    rt: UiRuntime,
+    mut rt: UiRuntime,
+    mut mstore: MotionStore,
     idx: u64,
     mut list: RenderList,
     mut a11y_nodes: Vec<A11yNode>,
     mut a11y_strings: Vec<str>,
+    mut a11y_pool: Vec<str>,
     mut overlays: Vec<u32>,
     include_overlays: bool,
+    xf: PaintXform,
 ) needs { TextEngine } {
     let m = SlabArena.get_meta(rt.arena, idx)
     if !m.alive { return }
@@ -1084,6 +1443,7 @@ priv fn emit_node_paint(
     let sp = SlabArena.get_spec(rt.arena, idx)
     let b = SlabArena.get_box(rt.arena, idx)
     let rect = Rect { x: b.x, y: b.y, w: b.w, h: b.h }
+    let draw_rect = xform_rect(rect, xf)
 
     let flags = InteractionFlags {
         hovered: rt.hovered == id,
@@ -1091,27 +1451,105 @@ priv fn emit_node_paint(
         focus_visible: rt.focused == id,
         disabled: m.disabled,
     }
-    let resolved = StyleSheet.resolve(rt.styles, StyleId { index: m.style_index }, flags)
+    let style_id = StyleId { index: m.style_index }
+    let raw_resolved = StyleSheet.resolve(rt.styles, style_id, flags)
+    let trans = StyleSheet.transition_of(rt.styles, style_id)
+    let resolved = MotionStore.resolve_animated_style(
+        mut mstore,
+        id,
+        move raw_resolved,
+        trans,
+        rt.frame_number,
+        rt.reduced_motion,
+    )
 
     if resolved.has_shadow && resolved.shadow_color.a > 0u8 {
-        list.ops.push(RenderOp.ShadowRect {
-            rect: rect,
-            color: resolved.shadow_color,
-            blur: resolved.shadow_blur,
-            offset_y: resolved.shadow_y,
-            radius: resolved.radius,
-        })
+        let sc = xform_color(resolved.shadow_color, xf)
+        if sc.a > 0u8 {
+            list.ops.push(RenderOp.ShadowRect {
+                rect: draw_rect,
+                color: sc,
+                blur: xform_len(resolved.shadow_blur, xf),
+                offset_y: xform_len(resolved.shadow_y, xf),
+                radius: xform_len(resolved.radius, xf),
+            })
+        }
     }
-    if resolved.bg.a > 0u8 {
-        list.ops.push(RenderOp.FillRect { rect: rect, color: resolved.bg, radius: resolved.radius })
+
+    let panel_has_blur = (m.kind == KIND_PANEL || m.kind == KIND_OVERLAY)
+        && resolved.has_backdrop_blur
+        && resolved.backdrop_blur > 0.0
+    if panel_has_blur && !rt.reduced_transparency {
+        let blur_r = clamp_f32(xform_len(resolved.backdrop_blur, xf) * xform_alpha(1.0, xf), 0.0, MAX_BACKDROP_BLUR)
+        if blur_r > 0.01 {
+            list.ops.push(RenderOp.BackdropBlur {
+                rect: draw_rect,
+                radius: xform_len(resolved.radius, xf),
+                blur: blur_r,
+                tint: Color.transparent(),
+            })
+        }
     }
+
+    if resolved.has_gradient {
+        let raw_gs = if panel_has_blur && rt.reduced_transparency && resolved.grad_start.a > 0u8 && resolved.grad_start.a < 230u8 {
+            Color { a: 230u8, ..resolved.grad_start }
+        } else {
+            resolved.grad_start
+        }
+        let raw_ge = if panel_has_blur && rt.reduced_transparency && resolved.grad_end.a > 0u8 && resolved.grad_end.a < 230u8 {
+            Color { a: 230u8, ..resolved.grad_end }
+        } else {
+            resolved.grad_end
+        }
+        let gs = xform_color(raw_gs, xf)
+        let ge = xform_color(raw_ge, xf)
+        if gs.a > 0u8 || ge.a > 0u8 {
+            list.ops.push(RenderOp.FillGradientRect {
+                rect: draw_rect,
+                color_start: gs,
+                color_end: ge,
+                angle_deg: resolved.grad_angle_deg,
+                radius: xform_len(resolved.radius, xf),
+            })
+        }
+    } else if resolved.bg.a > 0u8 {
+        let raw_bg = if panel_has_blur && rt.reduced_transparency && resolved.bg.a < 230u8 {
+            Color { a: 230u8, ..resolved.bg }
+        } else {
+            resolved.bg
+        }
+        let bg = xform_color(raw_bg, xf)
+        if bg.a > 0u8 {
+            list.ops.push(RenderOp.FillRect {
+                rect: draw_rect,
+                color: bg,
+                radius: xform_len(resolved.radius, xf),
+            })
+        }
+    }
+
+    if resolved.has_top_highlight && resolved.top_highlight.a > 0u8 {
+        let th = xform_color(resolved.top_highlight, xf)
+        if th.a > 0u8 {
+            list.ops.push(RenderOp.TopHighlight {
+                rect: draw_rect,
+                color: th,
+                radius: xform_len(resolved.radius, xf),
+            })
+        }
+    }
+
     if resolved.border_width > 0.0 && resolved.border_color.a > 0u8 {
-        list.ops.push(RenderOp.StrokeRect {
-            rect: rect,
-            color: resolved.border_color,
-            width: resolved.border_width,
-            radius: resolved.radius,
-        })
+        let bc = xform_color(resolved.border_color, xf)
+        if bc.a > 0u8 {
+            list.ops.push(RenderOp.StrokeRect {
+                rect: draw_rect,
+                color: bc,
+                width: xform_len(resolved.border_width, xf),
+                radius: xform_len(resolved.radius, xf),
+            })
+        }
     }
 
     let name_idx: u32 = NODE_NONE_INDEX
@@ -1119,14 +1557,12 @@ priv fn emit_node_paint(
     let name_hash: u64 = 0u64
     let val_hash: u64 = 0u64
     if !rt.arena.labels[idx].is_empty() {
-        name_idx = a11y_strings.len().to_u32()
         name_hash = key_hash_str(0u64, rt.arena.labels[idx])
-        a11y_strings.push(rt.arena.labels[idx].clone())
+        name_idx = push_a11y_str(mut a11y_strings, mut a11y_pool, rt.arena.labels[idx])
     }
     if m.kind == KIND_TEXT_INPUT && !rt.arena.text_values[idx].is_empty() {
-        val_idx = a11y_strings.len().to_u32()
         val_hash = key_hash_str(0u64, rt.arena.text_values[idx])
-        a11y_strings.push(rt.arena.text_values[idx].clone())
+        val_idx = push_a11y_str(mut a11y_strings, mut a11y_pool, rt.arena.text_values[idx])
     }
 
     if m.kind == KIND_LABEL || m.kind == KIND_BUTTON || m.kind == KIND_TEXT_INPUT {
@@ -1136,68 +1572,264 @@ priv fn emit_node_paint(
             bottom: sp.pad_bottom,
             left: sp.pad_left,
         })
-        if m.kind == KIND_TEXT_INPUT && rt.ime_active && rt.focused == id && !rt.ime_preedit.is_empty() {
-            let combined = rt.arena.text_values[idx].clone()
-            combined.push(rt.ime_preedit)
-            let measured = TextEngine.measure(combined, resolved.font_size)
-            let t_idx = list.strings.len().to_u32()
-            list.strings.push(move combined)
-            list.ops.push(RenderOp.DrawText {
-                rect: text_rect,
-                text_index: t_idx,
-                color: resolved.fg,
-                align: sp.align,
-                font_size: resolved.font_size,
-                font_weight: resolved.font_weight,
-                mono: resolved.mono,
-            })
+        let draw_text_rect = xform_rect(text_rect, xf)
+        let draw_font_size = max_f32(1.0, xform_len(resolved.font_size, xf))
+
+        if m.kind == KIND_TEXT_INPUT {
+            let val = rt.arena.text_values[idx]
+            let cur = clamp_char_boundary(val, rt.arena.text_cursors[idx])
+            let anc = clamp_char_boundary(val, rt.arena.text_anchors[idx])
+            let sel_lo = if anc <= cur { anc } else { cur }
+            let sel_hi = if anc <= cur { cur } else { anc }
+            let inner_w = max_f32(1.0, text_rect.w)
             let caret_h = min_f32(resolved.font_size * 1.25, max_f32(12.0, text_rect.h - 2.0))
-            let caret_x = min_f32(text_rect.x + text_rect.w - 2.0, text_rect.x + measured.w + 1.0)
             let caret_y = text_rect.y + max_f32(0.0, (text_rect.h - caret_h) * 0.5)
-            list.ops.push(RenderOp.FillRect {
-                rect: Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h },
-                color: resolved.fg,
-                radius: 1.0,
-            })
-        } else {
-            let is_placeholder = m.kind == KIND_TEXT_INPUT && rt.arena.text_values[idx].is_empty()
-            let display_text = if m.kind == KIND_TEXT_INPUT && !rt.arena.text_values[idx].is_empty() {
-                rt.arena.text_values[idx]
-            } else {
-                rt.arena.labels[idx]
-            }
-            if !display_text.is_empty() {
-                let text_color = if is_placeholder {
-                    Color.with_opacity(resolved.fg, 0.48)
-                } else {
-                    resolved.fg
+            let fg_c = xform_color(resolved.fg, xf)
+
+            if rt.ime_active && rt.focused == id && !rt.ime_preedit.is_empty() {
+                let tb = std.mem.take(mut rt.text_builder_scratch)
+                tb.clear()
+                if sel_lo > 0u64 {
+                    tb.push_str_range(val, 0u64, sel_lo)
                 }
-                let t_idx = list.strings.len().to_u32()
-                list.strings.push(display_text.clone())
-                list.ops.push(RenderOp.DrawText {
-                    rect: text_rect,
-                    text_index: t_idx,
-                    color: text_color,
-                    align: sp.align,
-                    font_size: resolved.font_size,
-                    font_weight: resolved.font_weight,
-                    mono: resolved.mono,
-                })
-            }
-            if m.kind == KIND_TEXT_INPUT && rt.focused == id && !m.disabled {
-                let caret_offset = if rt.arena.text_values[idx].is_empty() {
+                let pre_start = tb.len()
+                tb.push_str(rt.ime_preedit)
+                let ime_cur = clamp_char_boundary(rt.ime_preedit, rt.ime_cursor_byte)
+                if sel_hi < val.len() {
+                    tb.push_str_range(val, sel_hi, val.len() - sel_hi)
+                }
+                let caret_byte = pre_start + ime_cur
+                let total_w = TextEngine.measure_styled(tb.view_of(), resolved.font_size, resolved.font_weight, resolved.mono).w
+                let caret_raw_x = if caret_byte == 0u64 {
                     0.0
                 } else {
-                    TextEngine.measure(rt.arena.text_values[idx], resolved.font_size).w + 1.0
+                    TextEngine.measure_styled(tb.view_of()[0..caret_byte], resolved.font_size, resolved.font_weight, resolved.mono).w
                 }
-                let caret_h = min_f32(resolved.font_size * 1.25, max_f32(12.0, text_rect.h - 2.0))
-                let caret_x = min_f32(text_rect.x + text_rect.w - 2.0, text_rect.x + caret_offset)
-                let caret_y = text_rect.y + max_f32(0.0, (text_rect.h - caret_h) * 0.5)
-                list.ops.push(RenderOp.FillRect {
-                    rect: Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h },
-                    color: resolved.fg,
-                    radius: 1.0,
-                })
+                let sx = rt.arena.text_scroll_x[idx]
+                if caret_raw_x < sx {
+                    sx = caret_raw_x
+                } else if caret_raw_x > sx + inner_w - 2.0 {
+                    sx = caret_raw_x - (inner_w - 2.0)
+                }
+                sx = clamp_f32(sx, 0.0, max_f32(0.0, total_w - inner_w + 2.0))
+                rt.arena.text_scroll_x[idx] = sx
+
+                let t_idx = RenderList.push_utf8(mut list, tb.view_of())
+                rt.text_builder_scratch = tb
+
+                let caret_x = clamp_f32(
+                    text_rect.x + caret_raw_x - sx,
+                    text_rect.x,
+                    text_rect.x + max_f32(0.0, text_rect.w - 2.0),
+                )
+                if fg_c.a > 0u8 {
+                    list.ops.push(RenderOp.PushClip { rect: draw_text_rect })
+                    list.ops.push(RenderOp.DrawText {
+                        rect: xform_rect(Rect {
+                            x: text_rect.x - sx,
+                            y: text_rect.y,
+                            w: max_f32(text_rect.w, total_w + 4.0),
+                            h: text_rect.h,
+                        }, xf),
+                        text_index: t_idx,
+                        color: fg_c,
+                        align: sp.align,
+                        font_size: draw_font_size,
+                        font_weight: resolved.font_weight,
+                        mono: resolved.mono,
+                    })
+                    list.ops.push(RenderOp.FillRect {
+                        rect: xform_rect(Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h }, xf),
+                        color: fg_c,
+                        radius: xform_len(1.0, xf),
+                    })
+                    list.ops.push(RenderOp.PopClip)
+                }
+                if !m.disabled {
+                    maybe_emit_ime_area(mut rt, id, Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h })
+                }
+            } else if val.is_empty() {
+                rt.arena.text_scroll_x[idx] = 0.0
+                if !rt.arena.labels[idx].is_empty() {
+                    let ph_color = xform_color(Color.with_opacity(resolved.fg, 0.48), xf)
+                    let t_idx = RenderList.push_str(mut list, rt.arena.labels[idx])
+                    if ph_color.a > 0u8 {
+                        list.ops.push(RenderOp.PushClip { rect: draw_text_rect })
+                        list.ops.push(RenderOp.DrawText {
+                            rect: draw_text_rect,
+                            text_index: t_idx,
+                            color: ph_color,
+                            align: sp.align,
+                            font_size: draw_font_size,
+                            font_weight: resolved.font_weight,
+                            mono: resolved.mono,
+                        })
+                        list.ops.push(RenderOp.PopClip)
+                    }
+                }
+                if rt.focused == id && !m.disabled {
+                    let caret_x = text_rect.x
+                    if fg_c.a > 0u8 {
+                        list.ops.push(RenderOp.FillRect {
+                            rect: xform_rect(Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h }, xf),
+                            color: fg_c,
+                            radius: xform_len(1.0, xf),
+                        })
+                    }
+                    maybe_emit_ime_area(mut rt, id, Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h })
+                }
+            } else {
+                let total_w = TextEngine.measure_styled(val, resolved.font_size, resolved.font_weight, resolved.mono).w
+                let caret_raw_x = if cur == 0u64 {
+                    0.0
+                } else {
+                    TextEngine.measure_styled(val[0..cur], resolved.font_size, resolved.font_weight, resolved.mono).w
+                }
+                let sx = rt.arena.text_scroll_x[idx]
+                if rt.focused == id {
+                    if caret_raw_x < sx {
+                        sx = caret_raw_x
+                    } else if caret_raw_x > sx + inner_w - 2.0 {
+                        sx = caret_raw_x - (inner_w - 2.0)
+                    }
+                }
+                sx = clamp_f32(sx, 0.0, max_f32(0.0, total_w - inner_w + 2.0))
+                rt.arena.text_scroll_x[idx] = sx
+
+                let t_idx = RenderList.push_str(mut list, val)
+                list.ops.push(RenderOp.PushClip { rect: draw_text_rect })
+                if rt.focused == id && sel_lo < sel_hi {
+                    let sel_x0 = if sel_lo == 0u64 {
+                        0.0
+                    } else {
+                        TextEngine.measure_styled(val[0..sel_lo], resolved.font_size, resolved.font_weight, resolved.mono).w
+                    }
+                    let sel_x1 = if sel_hi == 0u64 {
+                        0.0
+                    } else {
+                        TextEngine.measure_styled(val[0..sel_hi], resolved.font_size, resolved.font_weight, resolved.mono).w
+                    }
+                    let sel_c = xform_color(Color.rgba(96u8, 165u8, 250u8, 96u8), xf)
+                    if sel_c.a > 0u8 {
+                        list.ops.push(RenderOp.FillRect {
+                            rect: xform_rect(Rect {
+                                x: text_rect.x + sel_x0 - sx,
+                                y: text_rect.y + 2.0,
+                                w: max_f32(1.0, sel_x1 - sel_x0),
+                                h: max_f32(4.0, text_rect.h - 4.0),
+                            }, xf),
+                            color: sel_c,
+                            radius: xform_len(2.0, xf),
+                        })
+                    }
+                }
+                if fg_c.a > 0u8 {
+                    list.ops.push(RenderOp.DrawText {
+                        rect: xform_rect(Rect {
+                            x: text_rect.x - sx,
+                            y: text_rect.y,
+                            w: max_f32(text_rect.w, total_w + 4.0),
+                            h: text_rect.h,
+                        }, xf),
+                        text_index: t_idx,
+                        color: fg_c,
+                        align: sp.align,
+                        font_size: draw_font_size,
+                        font_weight: resolved.font_weight,
+                        mono: resolved.mono,
+                    })
+                }
+                if rt.focused == id && !m.disabled {
+                    let caret_x = clamp_f32(
+                        text_rect.x + caret_raw_x - sx,
+                        text_rect.x,
+                        text_rect.x + max_f32(0.0, text_rect.w - 2.0),
+                    )
+                    if fg_c.a > 0u8 {
+                        list.ops.push(RenderOp.FillRect {
+                            rect: xform_rect(Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h }, xf),
+                            color: fg_c,
+                            radius: xform_len(1.0, xf),
+                        })
+                    }
+                    maybe_emit_ime_area(mut rt, id, Rect { x: caret_x, y: caret_y, w: 2.0, h: caret_h })
+                }
+                list.ops.push(RenderOp.PopClip)
+            }
+        } else {
+            let display_text = rt.arena.labels[idx]
+            if !display_text.is_empty() {
+                let text_color = xform_color(resolved.fg, xf)
+                let overflow = TextOverflow.from_u8(sp.text_overflow)
+                if overflow == .WordWrap && text_rect.w > 0.0 {
+                    ensure_wrapped_cache(mut rt.arena, idx, display_text, text_rect.w, resolved.font_size, resolved.font_weight, resolved.mono, sp.max_lines)
+                    let line_cnt = rt.arena.cached_lines[idx].len()
+                    let line_h = max_f32(1.0, resolved.font_size * 1.4)
+                    if text_color.a > 0u8 {
+                        let tb = std.mem.take(mut rt.text_builder_scratch)
+                        let need_clip = line_cnt.to_f64().to_f32() * line_h > text_rect.h + 0.5 && text_rect.h > 0.0
+                        if need_clip {
+                            list.ops.push(RenderOp.PushClip { rect: draw_text_rect })
+                        }
+                        for li in 0..line_cnt {
+                            let ly = text_rect.y + li.to_f64().to_f32() * line_h
+                            if text_rect.h > 0.0 && ly >= text_rect.y + text_rect.h {
+                                break
+                            }
+                            let ln = rt.arena.cached_lines[idx][li]
+                            format_span_into(display_text, ln.start, ln.end, ln.append_ellipsis, mut tb)
+                            let t_idx = RenderList.push_utf8(mut list, tb.view_of())
+                            list.ops.push(RenderOp.DrawText {
+                                rect: xform_rect(Rect { x: text_rect.x, y: ly, w: text_rect.w, h: line_h }, xf),
+                                text_index: t_idx,
+                                color: text_color,
+                                align: sp.align,
+                                font_size: draw_font_size,
+                                font_weight: resolved.font_weight,
+                                mono: resolved.mono,
+                            })
+                        }
+                        if need_clip {
+                            list.ops.push(RenderOp.PopClip)
+                        }
+                        rt.text_builder_scratch = tb
+                    }
+                } else if overflow == .Ellipsis && text_rect.w > 0.0 {
+                    let (cut, trunc) = ensure_ellipsis_cache(mut rt.arena, idx, display_text, text_rect.w, resolved.font_size, resolved.font_weight, resolved.mono)
+                    let t_idx = if trunc {
+                        let tb = std.mem.take(mut rt.text_builder_scratch)
+                        format_span_into(display_text, 0u64, cut, true, mut tb)
+                        let ti = RenderList.push_utf8(mut list, tb.view_of())
+                        rt.text_builder_scratch = tb
+                        ti
+                    } else {
+                        RenderList.push_str(mut list, display_text)
+                    }
+                    if text_color.a > 0u8 {
+                        list.ops.push(RenderOp.DrawText {
+                            rect: draw_text_rect,
+                            text_index: t_idx,
+                            color: text_color,
+                            align: sp.align,
+                            font_size: draw_font_size,
+                            font_weight: resolved.font_weight,
+                            mono: resolved.mono,
+                        })
+                    }
+                } else {
+                    let t_idx = RenderList.push_str(mut list, display_text)
+                    if text_color.a > 0u8 {
+                        list.ops.push(RenderOp.DrawText {
+                            rect: draw_text_rect,
+                            text_index: t_idx,
+                            color: text_color,
+                            align: sp.align,
+                            font_size: draw_font_size,
+                            font_weight: resolved.font_weight,
+                            mono: resolved.mono,
+                        })
+                    }
+                }
             }
         }
     } else if m.kind == KIND_ICON {
@@ -1207,8 +1839,9 @@ priv fn emit_node_paint(
             bottom: sp.pad_bottom,
             left: sp.pad_left,
         })
-        if inner.w > 0.0 && inner.h > 0.0 && resolved.fg.a > 0u8 {
-            emit_builtin_icon_path(IconKind.from_u8(m.icon_kind), inner, resolved.fg, mut list)
+        let fg_c = xform_color(resolved.fg, xf)
+        if inner.w > 0.0 && inner.h > 0.0 && fg_c.a > 0u8 {
+            emit_builtin_icon_path(IconKind.from_u8(m.icon_kind), xform_rect(inner, xf), fg_c, mut list)
         }
     } else if m.kind == KIND_IMAGE {
         if m.image_index != IMAGE_NONE_INDEX && m.image_index.to_u64() < rt.images.len() {
@@ -1235,16 +1868,17 @@ priv fn emit_node_paint(
                     left: inset_left,
                 })
                 let inner_radius = max_f32(0.0, rad - max_f32(min_f32(sp.pad_left, sp.pad_top), bw))
-                let alpha = if resolved.opacity.is_finite() && m.media_opacity.is_finite() {
+                let raw_alpha = if resolved.opacity.is_finite() && m.media_opacity.is_finite() {
                     clamp_f32(resolved.opacity * m.media_opacity, 0.0, 1.0)
                 } else {
                     0.0
                 }
+                let alpha = xform_alpha(raw_alpha, xf)
                 if inner.w > 0.0 && inner.h > 0.0 && alpha > 0.0 {
                     list.ops.push(RenderOp.DrawImage {
-                        rect: inner,
+                        rect: xform_rect(inner, xf),
                         image: ImageId { index: m.image_index },
-                        radius: inner_radius,
+                        radius: xform_len(inner_radius, xf),
                         opacity: alpha,
                     })
                 }
@@ -1272,13 +1906,13 @@ priv fn emit_node_paint(
     })
 
     if sp.clip {
-        list.ops.push(RenderOp.PushClip { rect: rect })
+        list.ops.push(RenderOp.PushClip { rect: draw_rect })
     }
     let child = m.first_child
     while child != NODE_NONE_INDEX {
         let ci = child.to_u64()
         let cm = SlabArena.get_meta(rt.arena, ci)
-        emit_node_paint(rt, ci, mut list, mut a11y_nodes, mut a11y_strings, mut overlays, false)
+        emit_node_paint(mut rt, mut mstore, ci, mut list, mut a11y_nodes, mut a11y_strings, mut a11y_pool, mut overlays, false, xf)
         child = cm.next_sibling
     }
     if sp.clip {
@@ -1288,32 +1922,35 @@ priv fn emit_node_paint(
     if m.kind == KIND_SCROLL_VIEW && b.w > 24.0 && b.h > 24.0 {
         let inner_w = max_f32(1.0, b.w - sp.pad_left - sp.pad_right)
         let inner_h = max_f32(1.0, b.h - sp.pad_top - sp.pad_bottom)
-        let thumb_color = if resolved.fg.a > 0u8 {
+        let base_thumb = if resolved.fg.a > 0u8 {
             Color.with_opacity(resolved.fg, 0.28)
         } else {
             Color.rgba(148u8, 163u8, 184u8, 96u8)
         }
-        if b.content_h > inner_h + 1.0 {
-            let track_h = max_f32(16.0, b.h - 14.0)
-            let thumb_h = clamp_f32(track_h * (inner_h / b.content_h), 24.0, track_h)
-            let ratio_y = clamp_f32(b.scroll_y / max_f32(1.0, b.content_h - inner_h), 0.0, 1.0)
-            let thumb_y = b.y + 7.0 + (track_h - thumb_h) * ratio_y
-            list.ops.push(RenderOp.FillRect {
-                rect: Rect { x: b.x + b.w - 7.5, y: thumb_y, w: 4.0, h: thumb_h },
-                color: thumb_color,
-                radius: 2.0,
-            })
-        }
-        if b.content_w > inner_w + 1.0 {
-            let track_w = max_f32(16.0, b.w - 22.0)
-            let thumb_w = clamp_f32(track_w * (inner_w / b.content_w), 28.0, track_w)
-            let ratio_x = clamp_f32(b.scroll_x / max_f32(1.0, b.content_w - inner_w), 0.0, 1.0)
-            let thumb_x = b.x + 7.0 + (track_w - thumb_w) * ratio_x
-            list.ops.push(RenderOp.FillRect {
-                rect: Rect { x: thumb_x, y: b.y + b.h - 7.5, w: thumb_w, h: 4.0 },
-                color: thumb_color,
-                radius: 2.0,
-            })
+        let thumb_color = xform_color(base_thumb, xf)
+        if thumb_color.a > 0u8 {
+            if b.content_h > inner_h + 1.0 {
+                let track_h = max_f32(16.0, b.h - 14.0)
+                let thumb_h = clamp_f32(track_h * (inner_h / b.content_h), 24.0, track_h)
+                let ratio_y = clamp_f32(b.scroll_y / max_f32(1.0, b.content_h - inner_h), 0.0, 1.0)
+                let thumb_y = b.y + 7.0 + (track_h - thumb_h) * ratio_y
+                list.ops.push(RenderOp.FillRect {
+                    rect: xform_rect(Rect { x: b.x + b.w - 7.5, y: thumb_y, w: 4.0, h: thumb_h }, xf),
+                    color: thumb_color,
+                    radius: xform_len(2.0, xf),
+                })
+            }
+            if b.content_w > inner_w + 1.0 {
+                let track_w = max_f32(16.0, b.w - 22.0)
+                let thumb_w = clamp_f32(track_w * (inner_w / b.content_w), 28.0, track_w)
+                let ratio_x = clamp_f32(b.scroll_x / max_f32(1.0, b.content_w - inner_w), 0.0, 1.0)
+                let thumb_x = b.x + 7.0 + (track_w - thumb_w) * ratio_x
+                list.ops.push(RenderOp.FillRect {
+                    rect: xform_rect(Rect { x: thumb_x, y: b.y + b.h - 7.5, w: thumb_w, h: 4.0 }, xf),
+                    color: thumb_color,
+                    radius: xform_len(2.0, xf),
+                })
+            }
         }
     }
 }
@@ -1394,6 +2031,18 @@ pub fn UiRuntime.end_frame(mut rt: UiRuntime) needs { TextEngine } fails { UiErr
     if NodeId.is_some(rt.focused) && !SlabArena.is_alive(rt.arena, rt.focused) {
         rt.focused = NodeId.none()
         rt.ime_active = false
+        rt.ime_preedit = ""
+        rt.ime_cursor_byte = 0u64
+    }
+    if NodeId.is_none(rt.focused) {
+        rt.last_ime_node = NodeId.none()
+        rt.last_ime_rect = Rect.zero()
+    } else {
+        let fm = SlabArena.get_meta(rt.arena, rt.focused.index.to_u64())
+        if !fm.alive || !fm.editable || fm.disabled {
+            rt.last_ime_node = NodeId.none()
+            rt.last_ime_rect = Rect.zero()
+        }
     }
     if NodeId.is_some(rt.hovered) && !SlabArena.is_alive(rt.arena, rt.hovered) {
         rt.hovered = NodeId.none()
@@ -1415,36 +2064,97 @@ pub fn UiRuntime.end_frame(mut rt: UiRuntime) needs { TextEngine } fails { UiErr
         rt.a11y_prev.push(rt.a11y_nodes[i])
     }
     rt.a11y_nodes.clear()
-    rt.a11y_strings.clear()
+    rt.a11y_string_pool.clear()
+    while (try rt.a11y_strings.pop()).ok() is .Some(s) {
+        rt.a11y_string_pool.push(move s)
+    }
     rt.overlay_scratch.clear()
     RenderList.clear_for(mut rt.render_list, rt.active_window)
 
     let overlays = Vec.with_capacity<u32>(0)
     // Borrow-safe dance: pull scratch out, paint, sort, paint overlays, restore scratch
+    let mstore = std.mem.take(mut rt.motion)
     let scratch_ov = std.mem.take(mut rt.overlay_scratch)
     let rlist = std.mem.take(mut rt.render_list)
     let an = std.mem.take(mut rt.a11y_nodes)
     let astr = std.mem.take(mut rt.a11y_strings)
+    let apool = std.mem.take(mut rt.a11y_string_pool)
 
-    emit_node_paint(rt, root_id.index.to_u64(), mut rlist, mut an, mut astr, mut scratch_ov, false)
+    emit_node_paint(mut rt, mut mstore, root_id.index.to_u64(), mut rlist, mut an, mut astr, mut apool, mut scratch_ov, false, PaintXform.identity())
     sort_overlays_by_z(rt.arena, mut scratch_ov)
     for i in 0..scratch_ov.len() {
         let ov_idx = scratch_ov[i].to_u64()
         let om = SlabArena.get_meta(rt.arena, ov_idx)
+        let ov_id = NodeId { index: scratch_ov[i], generation: om.generation }
+        let ov_xf = PaintXform.identity()
         if om.blocks_input {
-            rlist.ops.push(RenderOp.FillRect {
-                rect: Rect { x: 0.0, y: 0.0, w: viewport.w, h: viewport.h },
-                color: Color.rgba(6u8, 8u8, 14u8, 158u8),
-                radius: 0.0,
-            })
+            let p = MotionStore.spring(
+                mut mstore,
+                ov_id,
+                0u16,
+                0.0,
+                1.0,
+                motion.POP.enter,
+                0.002,
+                rt.frame_number,
+                rt.reduced_motion,
+            )
+            let fade = clamp_f32(p, 0.0, 1.0)
+            if rt.reduced_transparency {
+                let scrim_color = Color.with_opacity(Color.rgba(6u8, 8u8, 14u8, 224u8), fade)
+                if scrim_color.a > 0u8 {
+                    rlist.ops.push(RenderOp.FillRect {
+                        rect: Rect { x: 0.0, y: 0.0, w: viewport.w, h: viewport.h },
+                        color: scrim_color,
+                        radius: 0.0,
+                    })
+                }
+            } else {
+                let scrim_color = Color.with_opacity(Color.rgba(6u8, 8u8, 14u8, 158u8), fade)
+                if om.backdrop_blur > 0.0 {
+                    let blur_px = clamp_f32(om.backdrop_blur * fade, 0.0, MAX_BACKDROP_BLUR)
+                    if blur_px > 0.0 || scrim_color.a > 0u8 {
+                        rlist.ops.push(RenderOp.BackdropBlur {
+                            rect: Rect { x: 0.0, y: 0.0, w: viewport.w, h: viewport.h },
+                            radius: 0.0,
+                            blur: blur_px,
+                            tint: scrim_color,
+                        })
+                    }
+                } else if scrim_color.a > 0u8 {
+                    rlist.ops.push(RenderOp.FillRect {
+                        rect: Rect { x: 0.0, y: 0.0, w: viewport.w, h: viewport.h },
+                        color: scrim_color,
+                        radius: 0.0,
+                    })
+                }
+            }
+            if p != 1.0 {
+                let ob = SlabArena.get_box(rt.arena, ov_idx)
+                let center_x = ob.x + ob.w * 0.5
+                let center_y = ob.y + ob.h * 0.5
+                ov_xf = PaintXform {
+                    active: true,
+                    scale: 0.94 + 0.06 * p,
+                    ox: center_x,
+                    oy: center_y,
+                    alpha: fade,
+                }
+            }
         }
-        emit_node_paint(rt, ov_idx, mut rlist, mut an, mut astr, mut overlays, true)
+        emit_node_paint(mut rt, mut mstore, ov_idx, mut rlist, mut an, mut astr, mut apool, mut overlays, true, ov_xf)
     }
 
+    MotionStore.sweep_unseen(mut mstore, rt.frame_number)
+    rt.has_active_motion = MotionStore.has_moving(mstore)
+    rt.motion = mstore
     rt.overlay_scratch = scratch_ov
+    RenderList.trim_pool(mut rlist)
     rt.render_list = rlist
     rt.a11y_nodes = an
     rt.a11y_strings = astr
+    apool.clear()
+    rt.a11y_string_pool = apool
 
     let deltas = std.mem.take(mut rt.a11y_deltas)
     diff_a11y(rt.a11y_prev.view_of(), rt.a11y_nodes.view_of(), rt.last_a11y_focus, rt.focused, mut deltas)
@@ -1582,33 +2292,6 @@ priv fn match_shortcut(shortcuts: [Shortcut], ch: u32, mods: Modifiers, allow_ov
     .None
 }
 
-priv fn append_ascii_or_char(mut s: str, cp: u32) -> str {
-    let b = std.bytes.Bytes.with_capacity(s.len() + 4)
-    b.push_str(s)
-    if cp < 128u32 {
-        b.push_byte(cp.to_u8())
-    } else if cp < 2048u32 {
-        b.push_byte((192u32 | (cp >> 6u32)).to_u8())
-        b.push_byte((128u32 | (cp & 63u32)).to_u8())
-    } else if cp < 65536u32 {
-        b.push_byte((224u32 | (cp >> 12u32)).to_u8())
-        b.push_byte((128u32 | ((cp >> 6u32) & 63u32)).to_u8())
-        b.push_byte((128u32 | (cp & 63u32)).to_u8())
-    } else {
-        b.push_byte((240u32 | (cp >> 18u32)).to_u8())
-        b.push_byte((128u32 | ((cp >> 12u32) & 63u32)).to_u8())
-        b.push_byte((128u32 | ((cp >> 6u32) & 63u32)).to_u8())
-        b.push_byte((128u32 | (cp & 63u32)).to_u8())
-    }
-    b.to_str() catch { std.Malformed { .. } => s.clone() }
-}
-
-priv fn pop_last_char(s: str) -> str {
-    if s.is_empty() { return "" }
-    let prev = s.floor_char_boundary(s.len() - 1)
-    s[0..prev].clone()
-}
-
 /// Dispatches a `HostEvent` through the 2-phase focus-first input router.
 /// Keyboard priority order:
 /// 1. Active IME composition -> 2. Focused editable control -> 3. Ancestor bubble (Escape/Tab) -> 4. Global shortcuts.
@@ -1662,16 +2345,16 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
             } else {
                 NodeId.none()
             }
-            rt.focused = focus_target
-            if NodeId.is_some(focus_target) {
-                let fm = SlabArena.get_meta(rt.arena, focus_target.index.to_u64())
-                if fm.editable {
-                    let rect = SlabArena.rect_of(rt.arena, focus_target)
-                    rt.pending_cmds.push(HostCmd.SetImeArea { window: window, rect: rect })
-                }
-            } else {
+            if focus_target != rt.focused {
                 rt.ime_active = false
                 rt.ime_preedit = ""
+                rt.ime_cursor_byte = 0u64
+            }
+            rt.focused = focus_target
+            if NodeId.is_none(focus_target) {
+                rt.ime_active = false
+                rt.ime_preedit = ""
+                rt.ime_cursor_byte = 0u64
             }
             InputOutcome { consumed: NodeId.is_some(hit), hit_node: hit, fired_shortcut: .None, dismissed_overlay: .None }
         },
@@ -1722,12 +2405,13 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
             }
             InputOutcome { consumed: false, hit_node: hit, fired_shortcut: .None, dismissed_overlay: .None }
         },
-        .ImePreedit { text, .. } => {
+        .ImePreedit { text, cursor_byte, .. } => {
             if NodeId.is_some(rt.focused) && SlabArena.is_alive(rt.arena, rt.focused) {
                 let fm = SlabArena.get_meta(rt.arena, rt.focused.index.to_u64())
                 if fm.editable && !fm.disabled {
                     rt.ime_active = !text.is_empty()
                     rt.ime_preedit = text.clone()
+                    rt.ime_cursor_byte = clamp_char_boundary(rt.ime_preedit, cursor_byte)
                     return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
                 }
             }
@@ -1736,14 +2420,21 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
         .ImeCommit { text, .. } => {
             rt.ime_active = false
             rt.ime_preedit = ""
+            rt.ime_cursor_byte = 0u64
             if NodeId.is_some(rt.focused) && SlabArena.is_alive(rt.arena, rt.focused) {
                 let idx = rt.focused.index.to_u64()
                 let fm = SlabArena.get_meta(rt.arena, idx)
                 if fm.editable && !fm.disabled {
-                    let cur_val = rt.arena.text_values[idx]
-                    cur_val.push(text)
-                    rt.arena.text_values[idx] = cur_val
-                    rt.arena.text_cursors[idx] = rt.arena.text_values[idx].len()
+                    let val = rt.arena.text_values[idx]
+                    let cur = clamp_char_boundary(val, rt.arena.text_cursors[idx])
+                    let anc = clamp_char_boundary(val, rt.arena.text_anchors[idx])
+                    let sel_lo = if anc <= cur { anc } else { cur }
+                    let sel_hi = if anc <= cur { cur } else { anc }
+                    let (next_val, next_cur) = replace_range_with_str(val, sel_lo, sel_hi, text)
+                    rt.arena.text_values[idx] = next_val
+                    rt.arena.text_cursors[idx] = next_cur
+                    rt.arena.text_anchors[idx] = next_cur
+                    rt.arena.text_cache_meta[idx].valid = false
                     let f = rt.arena.frame_flags[idx]
                     rt.arena.frame_flags[idx] = NodeFrameFlags { changed: true, ..f }
                     SlabArena.mark_dirty_layout(mut rt.arena, rt.focused.index)
@@ -1756,6 +2447,7 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
             let was = rt.ime_active
             rt.ime_active = false
             rt.ime_preedit = ""
+            rt.ime_cursor_byte = 0u64
             InputOutcome { consumed: was, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
         },
         .KeyDown { window, key, mods, .. } => {
@@ -1774,6 +2466,13 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
 
             if has_editable_focus {
                 let idx = rt.focused.index.to_u64()
+                let val = rt.arena.text_values[idx]
+                let cur = clamp_char_boundary(val, rt.arena.text_cursors[idx])
+                let anc = clamp_char_boundary(val, rt.arena.text_anchors[idx])
+                let sel_lo = if anc <= cur { anc } else { cur }
+                let sel_hi = if anc <= cur { cur } else { anc }
+                let has_sel = sel_lo < sel_hi
+
                 match key {
                     .Character { ch } => {
                         // Allow explicit override_text_input global shortcuts (e.g., Ctrl+S)
@@ -1786,20 +2485,107 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
                                     dismissed_overlay: .None,
                                 }
                             }
+                            if !mods.alt && (ch == 97u32 || ch == 65u32) {
+                                rt.arena.text_anchors[idx] = 0u64
+                                rt.arena.text_cursors[idx] = val.len()
+                                return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+                            }
                         }
                         if !mods.ctrl && !mods.alt && !mods.meta {
-                            rt.arena.text_values[idx] = append_ascii_or_char(mut rt.arena.text_values[idx], ch)
-                            rt.arena.text_cursors[idx] = rt.arena.text_values[idx].len()
+                            let (next_val, next_cur) = replace_range_with_char(val, sel_lo, sel_hi, ch)
+                            rt.arena.text_values[idx] = next_val
+                            rt.arena.text_cursors[idx] = next_cur
+                            rt.arena.text_anchors[idx] = next_cur
+                            rt.arena.text_cache_meta[idx].valid = false
                             let f = rt.arena.frame_flags[idx]
                             rt.arena.frame_flags[idx] = NodeFrameFlags { changed: true, ..f }
                             SlabArena.mark_dirty_layout(mut rt.arena, rt.focused.index)
                             return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
                         }
                     },
+                    .Left => {
+                        let next_cur = if mods.shift {
+                            prev_grapheme_boundary(val, cur)
+                        } else if has_sel {
+                            sel_lo
+                        } else {
+                            prev_grapheme_boundary(val, cur)
+                        }
+                        rt.arena.text_cursors[idx] = next_cur
+                        if !mods.shift {
+                            rt.arena.text_anchors[idx] = next_cur
+                        }
+                        return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+                    },
+                    .Right => {
+                        let next_cur = if mods.shift {
+                            next_grapheme_boundary(val, cur)
+                        } else if has_sel {
+                            sel_hi
+                        } else {
+                            next_grapheme_boundary(val, cur)
+                        }
+                        rt.arena.text_cursors[idx] = next_cur
+                        if !mods.shift {
+                            rt.arena.text_anchors[idx] = next_cur
+                        }
+                        return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+                    },
+                    .Home => {
+                        rt.arena.text_cursors[idx] = 0u64
+                        if !mods.shift {
+                            rt.arena.text_anchors[idx] = 0u64
+                        }
+                        return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+                    },
+                    .End => {
+                        let end_pos = val.len()
+                        rt.arena.text_cursors[idx] = end_pos
+                        if !mods.shift {
+                            rt.arena.text_anchors[idx] = end_pos
+                        }
+                        return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+                    },
                     .Backspace => {
-                        if !rt.arena.text_values[idx].is_empty() {
-                            rt.arena.text_values[idx] = pop_last_char(rt.arena.text_values[idx])
-                            rt.arena.text_cursors[idx] = rt.arena.text_values[idx].len()
+                        if has_sel {
+                            let (next_val, next_cur) = delete_byte_range(val, sel_lo, sel_hi)
+                            rt.arena.text_values[idx] = next_val
+                            rt.arena.text_cursors[idx] = next_cur
+                            rt.arena.text_anchors[idx] = next_cur
+                            rt.arena.text_cache_meta[idx].valid = false
+                            let f = rt.arena.frame_flags[idx]
+                            rt.arena.frame_flags[idx] = NodeFrameFlags { changed: true, ..f }
+                            SlabArena.mark_dirty_layout(mut rt.arena, rt.focused.index)
+                        } else if cur > 0u64 {
+                            let del_from = prev_grapheme_boundary(val, cur)
+                            let (next_val, next_cur) = delete_byte_range(val, del_from, cur)
+                            rt.arena.text_values[idx] = next_val
+                            rt.arena.text_cursors[idx] = next_cur
+                            rt.arena.text_anchors[idx] = next_cur
+                            rt.arena.text_cache_meta[idx].valid = false
+                            let f = rt.arena.frame_flags[idx]
+                            rt.arena.frame_flags[idx] = NodeFrameFlags { changed: true, ..f }
+                            SlabArena.mark_dirty_layout(mut rt.arena, rt.focused.index)
+                        }
+                        return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+                    },
+                    .Delete => {
+                        if has_sel {
+                            let (next_val, next_cur) = delete_byte_range(val, sel_lo, sel_hi)
+                            rt.arena.text_values[idx] = next_val
+                            rt.arena.text_cursors[idx] = next_cur
+                            rt.arena.text_anchors[idx] = next_cur
+                            rt.arena.text_cache_meta[idx].valid = false
+                            let f = rt.arena.frame_flags[idx]
+                            rt.arena.frame_flags[idx] = NodeFrameFlags { changed: true, ..f }
+                            SlabArena.mark_dirty_layout(mut rt.arena, rt.focused.index)
+                        } else if cur < val.len() {
+                            let del_to = next_grapheme_boundary(val, cur)
+                            let (next_val, next_cur) = delete_byte_range(val, cur, del_to)
+                            rt.arena.text_values[idx] = next_val
+                            rt.arena.text_cursors[idx] = next_cur
+                            rt.arena.text_anchors[idx] = next_cur
+                            rt.arena.text_cache_meta[idx].valid = false
                             let f = rt.arena.frame_flags[idx]
                             rt.arena.frame_flags[idx] = NodeFrameFlags { changed: true, ..f }
                             SlabArena.mark_dirty_layout(mut rt.arena, rt.focused.index)
@@ -1809,9 +2595,6 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
                     .Enter => {
                         let f = rt.arena.frame_flags[idx]
                         rt.arena.frame_flags[idx] = NodeFrameFlags { submitted: true, ..f }
-                        return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
-                    },
-                    .Left | .Right | .Home | .End | .Delete => {
                         return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
                     },
                     .Escape | .Tab | .Up | .Down => {},
@@ -1898,6 +2681,10 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
                 }
             }
             InputOutcome { consumed: false, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
+        },
+        .FrameTick { dt_ms } => {
+            let _ = UiRuntime.advance_motion(mut rt, dt_ms)
+            InputOutcome { consumed: true, hit_node: NodeId.none(), fired_shortcut: .None, dismissed_overlay: .None }
         },
         .HttpResponse { .. } | .TimerFired { .. } => {
             InputOutcome { consumed: false, hit_node: NodeId.none(), fired_shortcut: .None, dismissed_overlay: .None }

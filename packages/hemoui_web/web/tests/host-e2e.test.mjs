@@ -10,6 +10,8 @@ import {
   A11Y_ROLE_IMAGE,
   A11Y_ROLE_TEXT_INPUT,
   A11Y_UPSERT,
+  BATCH_FLAG_REDUCED_MOTION,
+  BATCH_FLAG_REDUCED_TRANSPARENCY,
   BTN_LEFT,
   BTN_MIDDLE,
   BTN_RIGHT,
@@ -28,6 +30,7 @@ import {
   CURSOR_POINTER,
   CURSOR_TEXT,
   DomA11yMirror,
+  EV_FRAME_TICK,
   EV_IME_COMMIT,
   EV_IME_PREEDIT,
   EV_KEY_DOWN,
@@ -35,21 +38,31 @@ import {
   EV_POINTER_MOVE,
   EV_POINTER_UP,
   EV_SCROLL,
+  KEY_BACKSPACE,
   KEY_CHARACTER,
+  KEY_DELETE,
+  KEY_END,
   KEY_ENTER,
   KEY_ESCAPE,
+  KEY_HOME,
+  KEY_LEFT,
+  KEY_RIGHT,
   MAX_IMAGE_BYTES,
   MAX_IMAGE_DIM,
+  MAX_BACKDROP_BLUR,
   MAX_PATH_CMDS_PER_OP,
   MAX_PATH_CMDS_TOTAL,
   NODE_NONE_INDEX,
+  OP_BACKDROP_BLUR,
   OP_DRAW_IMAGE,
   OP_DRAW_PATH,
   OP_DRAW_TEXT,
+  OP_FILL_GRADIENT_RECT,
   OP_FILL_RECT,
   OP_POP_CLIP,
   OP_PUSH_CLIP,
   OP_STROKE_RECT,
+  OP_TOP_HIGHLIGHT,
   PATH_ARC,
   PATH_CLOSE,
   PATH_CUBIC_TO,
@@ -261,7 +274,13 @@ test("live web_demo.wasm E2E: multi-button mouse, IME, shortcuts, modal a11y, 2D
     });
     const fHoverBtn = host.stepNow();
     assert.ok(fHoverBtn.cmds.some((c) => c.tag === CMD_SET_CURSOR && c.cursor === CURSOR_POINTER));
-    assert.ok(fHoverBtn.renderOps.some((op) => op.tag === OP_STROKE_RECT && op.width === 2));
+    assert.equal(fHoverBtn.header.needsRedraw, true);
+    let fHoverSettled = fHoverBtn;
+    for (let i = 0; i < 20 && fHoverSettled.header.needsRedraw; i++) {
+      host.enqueueEvent({ type: EV_FRAME_TICK, dtMs: 32 });
+      fHoverSettled = host.stepNow();
+    }
+    assert.ok(fHoverSettled.renderOps.some((op) => op.tag === OP_STROKE_RECT && op.width === 2));
 
     // 3. Left, Right, Middle clicks update state immediately in the same frame
     const fLeft = clickAt(host, countBtn, BTN_LEFT);
@@ -522,13 +541,27 @@ test("typography hierarchy, live Light/Dark theme hot-swap, row selection, and T
     const fSel = clickAt(host, row3Btn, BTN_LEFT);
     assert.ok(fSel.renderStrings.some((s) => s.includes("Retained row #3")));
 
-    // Toggle Light mode in-place via StyleSheet.update
+    // Toggle Light mode in-place via StyleSheet.update with smooth TransitionSpec animation
     const lightBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Light mode");
     assert.ok(lightBtn);
     const fLight = clickAt(host, lightBtn, BTN_LEFT);
     assert.ok(fLight.renderStrings.some((s) => s === "Dark mode"));
-    const lightCanvasBg = fLight.renderOps.find((op) => op.color && op.rect && op.rect.w >= 1180);
-    assert.ok(lightCanvasBg && lightCanvasBg.color.r > 230, "Expected light canvas background after theme swap");
+    assert.equal(fLight.header.needsRedraw, true, "Expected animated theme swap to request redraw");
+
+    let curFrame = fLight;
+    const seenBgR = [];
+    for (let step = 0; step < 40 && curFrame.header.needsRedraw; step++) {
+      const bgOp = curFrame.renderOps.find((op) => op.tag === OP_FILL_RECT && op.rect && op.rect.w >= 1180);
+      if (bgOp) seenBgR.push(bgOp.color.r);
+      host.enqueueEvent({ type: EV_FRAME_TICK, dtMs: 32 });
+      curFrame = host.stepNow();
+    }
+    const finalBgOp = curFrame.renderOps.find((op) => op.tag === OP_FILL_RECT && op.rect && op.rect.w >= 1180);
+    assert.ok(finalBgOp, "Expected final canvas background FillRect");
+    seenBgR.push(finalBgOp.color.r);
+    assert.equal(curFrame.header.needsRedraw, false, "Expected needsRedraw to clear once theme transition settles");
+    assert.ok(seenBgR.some((r) => r > 11 && r < 230), `Expected intermediate animated theme frame(s), saw r=${JSON.stringify(seenBgR)}`);
+    assert.ok(finalBgOp.color.r > 230, `Expected light canvas background after theme swap settled, got r=${finalBgOp.color.r}`);
 
     // Switch to Tokens tab and verify active palette + typography scale
     const tokensBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Tokens");
@@ -1238,5 +1271,732 @@ test("live web_demo.wasm emits CMD_REGISTER_IMAGE_RGBA, OP_DRAW_PATH, OP_DRAW_IM
     }
   } finally {
     narrowHost.destroy();
+  }
+});
+
+test("hemoui-wire decodeFramePacket decodes M3 ops and rejects invalid/non-finite/oversized payloads", () => {
+  function makePacket(renderOpsBuilder, opCount) {
+    const chunks = [];
+    const pushU8 = (v) => chunks.push(Uint8Array.of(v & 0xff));
+    const pushU16 = (v) => { const a = new Uint8Array(2); new DataView(a.buffer).setUint16(0, v, true); chunks.push(a); };
+    const pushU32 = (v) => { const a = new Uint8Array(4); new DataView(a.buffer).setUint32(0, v >>> 0, true); chunks.push(a); };
+    const pushU64 = (v) => { const a = new Uint8Array(8); new DataView(a.buffer).setBigUint64(0, BigInt(v), true); chunks.push(a); };
+    const pushF32 = (v) => { const a = new Uint8Array(4); new DataView(a.buffer).setFloat32(0, v, true); chunks.push(a); };
+    const pushColor = (r, g, b, a) => { pushU8(r); pushU8(g); pushU8(b); pushU8(a); };
+    const pushRect = (x, y, w, h) => { pushF32(x); pushF32(y); pushF32(w); pushF32(h); };
+
+    pushU32(PROTOCOL_MAGIC);
+    pushU16(PROTOCOL_VERSION);
+    pushU16(0);
+    pushU64(1);
+    pushU64(1);
+    pushU32(1);
+    pushU32(NODE_NONE_INDEX);
+    pushU32(0);
+    pushF32(640);
+    pushF32(480);
+    pushU32(0); // render strings
+    pushU32(opCount);
+    renderOpsBuilder({ pushU8, pushU32, pushF32, pushColor, pushRect });
+    pushU32(0); // a11y strings
+    pushU32(0); // a11y deltas
+    pushU32(0); // host cmds
+
+    const total = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+    return out;
+  }
+
+  const validBytes = makePacket(({ pushU8, pushF32, pushColor, pushRect }) => {
+    pushU8(OP_BACKDROP_BLUR);
+    pushRect(10, 20, 200, 100);
+    pushF32(12);
+    pushF32(14);
+    pushColor(15, 23, 42, 160);
+
+    pushU8(OP_FILL_GRADIENT_RECT);
+    pushRect(10, 20, 200, 100);
+    pushColor(30, 60, 120, 220);
+    pushColor(60, 120, 220, 220);
+    pushF32(135);
+    pushF32(12);
+
+    pushU8(OP_TOP_HIGHLIGHT);
+    pushRect(10, 20, 200, 100);
+    pushColor(255, 255, 255, 64);
+    pushF32(12);
+  }, 3);
+
+  const decoded = decodeFramePacket(validBytes);
+  assert.equal(decoded.renderOps.length, 3);
+  assert.equal(decoded.renderOps[0].tag, OP_BACKDROP_BLUR);
+  assert.equal(decoded.renderOps[0].blur, 14);
+  assert.equal(decoded.renderOps[0].tint.a, 160);
+  assert.equal(decoded.renderOps[1].tag, OP_FILL_GRADIENT_RECT);
+  assert.equal(decoded.renderOps[1].angleDeg, 135);
+  assert.equal(decoded.renderOps[1].colorEnd.b, 220);
+  assert.equal(decoded.renderOps[2].tag, OP_TOP_HIGHLIGHT);
+  assert.equal(decoded.renderOps[2].color.a, 64);
+
+  // Reject blur > MAX_BACKDROP_BLUR
+  assert.throws(() => decodeFramePacket(makePacket(({ pushU8, pushF32, pushColor, pushRect }) => {
+    pushU8(OP_BACKDROP_BLUR);
+    pushRect(0, 0, 50, 50);
+    pushF32(4);
+    pushF32(MAX_BACKDROP_BLUR + 0.5);
+    pushColor(0, 0, 0, 0);
+  }, 1)), RangeError);
+
+  // Reject negative blur
+  assert.throws(() => decodeFramePacket(makePacket(({ pushU8, pushF32, pushColor, pushRect }) => {
+    pushU8(OP_BACKDROP_BLUR);
+    pushRect(0, 0, 50, 50);
+    pushF32(4);
+    pushF32(-1);
+    pushColor(0, 0, 0, 0);
+  }, 1)), RangeError);
+
+  // Reject NaN gradient angle
+  assert.throws(() => decodeFramePacket(makePacket(({ pushU8, pushF32, pushColor, pushRect }) => {
+    pushU8(OP_FILL_GRADIENT_RECT);
+    pushRect(0, 0, 50, 50);
+    pushColor(1, 2, 3, 255);
+    pushColor(4, 5, 6, 255);
+    pushF32(Number.NaN);
+    pushF32(4);
+  }, 1)), RangeError);
+
+  // Reject negative TopHighlight radius
+  assert.throws(() => decodeFramePacket(makePacket(({ pushU8, pushF32, pushColor, pushRect }) => {
+    pushU8(OP_TOP_HIGHLIGHT);
+    pushRect(0, 0, 50, 50);
+    pushColor(255, 255, 255, 80);
+    pushF32(-2);
+  }, 1)), RangeError);
+});
+
+test("Canvas2DRenderer renders M3 BackdropBlur, FillGradientRect, TopHighlight, and reducedTransparency scrim", () => {
+  const ctx = createSpy2DContext();
+  const stops = [];
+  ctx.filter = "none";
+  ctx.createLinearGradient = (x0, y0, x1, y1) => {
+    const g = { x0, y0, x1, y1, stops: [], addColorStop(t, c) { this.stops.push([t, c]); } };
+    stops.push(g);
+    return g;
+  };
+  const doc = createMockDocument();
+  const blurCtx = createSpy2DContext();
+  blurCtx.filter = "none";
+  const origCreate = doc.createElement.bind(doc);
+  doc.createElement = (tag) => {
+    const el = origCreate(tag);
+    if (tag === "canvas") {
+      el.getContext = () => blurCtx;
+    }
+    return el;
+  };
+  const canvas = { width: 0, height: 0, style: {}, ownerDocument: doc, getContext: () => ctx };
+  const renderer = new Canvas2DRenderer(canvas);
+  renderer.resize(300, 200, 2);
+
+  const frame = {
+    renderStrings: [],
+    renderOps: [
+      { tag: OP_FILL_RECT, rect: { x: 0, y: 0, w: 300, h: 200 }, color: { r: 10, g: 12, b: 18, a: 255 }, radius: 0 },
+      { tag: OP_BACKDROP_BLUR, rect: { x: 20, y: 30, w: 140, h: 80 }, radius: 10, blur: 12, tint: { r: 20, g: 30, b: 50, a: 90 } },
+      {
+        tag: OP_FILL_GRADIENT_RECT,
+        rect: { x: 20, y: 30, w: 140, h: 80 },
+        colorStart: { r: 40, g: 80, b: 160, a: 220 },
+        colorEnd: { r: 20, g: 40, b: 90, a: 220 },
+        angleDeg: 180,
+        radius: 10,
+      },
+      { tag: OP_TOP_HIGHLIGHT, rect: { x: 20, y: 30, w: 140, h: 80 }, color: { r: 255, g: 255, b: 255, a: 60 }, radius: 10 },
+    ],
+  };
+
+  renderer.render(frame);
+  assert.equal(ctx.saveDepth, 0);
+  // BackdropBlur copied canvas into _blurCanvas with device-pixel padding and blitted back via clipped drawImage
+  assert.ok(blurCtx.calls.some((c) => c[0] === "drawImage" && c[1] === canvas));
+  assert.ok(ctx.calls.some((c) => c[0] === "drawImage" && c[6] === 0 && c[7] === 6 && c[8] === 184 && c[9] === 128));
+  // FillGradientRect created a linear gradient and filled
+  assert.equal(stops.length, 1);
+  assert.equal(stops[0].stops.length, 2);
+  // TopHighlight clipped and stroked 1px top band
+  assert.ok(ctx.calls.some((c) => c[0] === "stroke" && c[3] === 1 && c[4] === "rgba(255, 255, 255, 0.2353)"));
+
+  // reducedTransparency must suppress blur blit and draw solid >= 224/255 scrim fallback
+  blurCtx.calls.length = 0;
+  ctx.calls.length = 0;
+  renderer.setReducedTransparency(true);
+  renderer.render(frame);
+  assert.ok(!blurCtx.calls.some((c) => c[0] === "drawImage"));
+  assert.ok(ctx.calls.some((c) => c[0] === "fill" && typeof c[2] === "string" && c[2].startsWith("rgba(20, 30, 50,")));
+
+  // Spy context without createLinearGradient safely falls back to FillRect
+  const minCtx = createSpy2DContext();
+  const minRenderer = new Canvas2DRenderer({ width: 0, height: 0, style: {}, ownerDocument: createMockDocument(), getContext: () => minCtx });
+  minRenderer.resize(200, 120, 1);
+  minRenderer.render({
+    renderStrings: [],
+    renderOps: [
+      {
+        tag: OP_FILL_GRADIENT_RECT,
+        rect: { x: 4, y: 4, w: 60, h: 30 },
+        colorStart: { r: 90, g: 100, b: 110, a: 255 },
+        colorEnd: { r: 20, g: 30, b: 40, a: 255 },
+        angleDeg: 90,
+        radius: 6,
+      },
+    ],
+  });
+  assert.ok(minCtx.calls.some((c) => c[0] === "fill"));
+  renderer.destroy();
+  minRenderer.destroy();
+});
+
+test("WebGPURenderer mock handles 24-float M3 gradient, top highlight, single-upload multi-pass blur, and reducedTransparency", () => {
+  const prevBufUsage = globalThis.GPUBufferUsage;
+  const prevTexUsage = globalThis.GPUTextureUsage;
+  globalThis.GPUBufferUsage = { UNIFORM: 1, STORAGE: 2, COPY_DST: 4 };
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 8 };
+  try {
+    const doc = createMockDocument();
+    const surfaceCanvas = doc.createElement("canvas");
+    const textCanvas = doc.createElement("canvas");
+    const mainTextCtx = createSpy2DContext();
+    const blurTextCtx = createSpy2DContext();
+    let createdCount = 0;
+    const origCreate = doc.createElement.bind(doc);
+    doc.createElement = (tag) => {
+      const el = origCreate(tag);
+      if (tag === "canvas") {
+        createdCount++;
+        const ctxRef = blurTextCtx;
+        el.getContext = () => ctxRef;
+      }
+      return el;
+    };
+    textCanvas.getContext = () => mainTextCtx;
+
+    const writeLogs = [];
+    const renderPassLoads = [];
+    const passDraws = [];
+    let encoderCount = 0;
+    let texturesCreated = 0;
+
+    const mockDevice = {
+      createBuffer({ size }) {
+        return { size, destroy() {} };
+      },
+      createTexture(desc) {
+        texturesCreated++;
+        return { desc, createView() { return { texId: texturesCreated }; }, destroy() {} };
+      },
+      createSampler() {
+        return {};
+      },
+      createBindGroup() {
+        return {};
+      },
+      createCommandEncoder() {
+        encoderCount++;
+        return {
+          beginRenderPass(desc) {
+            renderPassLoads.push(desc.colorAttachments[0].loadOp);
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw(vc, ic, fv, fi) { passDraws.push({ vc, ic, fv, fi, loadOp: desc.colorAttachments[0].loadOp }); },
+              end() {},
+            };
+          },
+          finish() { return {}; },
+        };
+      },
+      queue: {
+        writeBuffer(buf, offset, data, dataOffset = 0, dataLen = undefined) {
+          const byteLen = dataLen !== undefined ? dataLen * data.BYTES_PER_ELEMENT : data.byteLength;
+          writeLogs.push({ encoderCount, size: buf.size, offset, len: byteLen });
+        },
+        submit() {},
+      },
+      lost: null,
+    };
+    const mockGpuCtx = { getCurrentTexture() { return { createView() { return {}; } }; } };
+    const mockPipeline = { getBindGroupLayout() { return {}; } };
+    const uniformBuf = mockDevice.createBuffer({ size: 16 });
+    const blurBuf = mockDevice.createBuffer({ size: 32 });
+
+    const gpu = new WebGPURenderer(
+      surfaceCanvas,
+      textCanvas,
+      mockGpuCtx,
+      mockDevice,
+      "bgra8unorm",
+      mockPipeline,
+      uniformBuf,
+      {
+        blitPipeline: mockPipeline,
+        blurPipeline: mockPipeline,
+        sampler: {},
+      },
+    );
+    gpu.resize(240, 160, 2);
+
+    const frame = {
+      renderStrings: [],
+      renderOps: [
+        { tag: OP_FILL_RECT, rect: { x: 0, y: 0, w: 240, h: 160 }, color: { r: 10, g: 14, b: 22, a: 255 }, radius: 0 },
+        { tag: OP_BACKDROP_BLUR, rect: { x: 20, y: 20, w: 120, h: 60 }, radius: 10, blur: 10, tint: { r: 30, g: 40, b: 60, a: 120 } },
+        {
+          tag: OP_FILL_GRADIENT_RECT,
+          rect: { x: 20, y: 20, w: 120, h: 60 },
+          colorStart: { r: 50, g: 90, b: 180, a: 220 },
+          colorEnd: { r: 20, g: 40, b: 80, a: 220 },
+          angleDeg: 180,
+          radius: 10,
+        },
+        { tag: OP_TOP_HIGHLIGHT, rect: { x: 20, y: 20, w: 120, h: 60 }, color: { r: 255, g: 255, b: 255, a: 70 }, radius: 10 },
+      ],
+    };
+
+    gpu.render(frame);
+    assert.equal(encoderCount, 1);
+    // All buffer writes happened BEFORE createCommandEncoder (encoderCount === 0 during writes)
+    assert.ok(writeLogs.length >= 2);
+    assert.ok(writeLogs.every((w) => w.encoderCount === 0));
+    // Instance stride is 24 floats (96 bytes): pre-blur batch (1 FillRect) + post-blur batch (gradient + highlight = 2)
+    const instWrite = writeLogs.find((w) => w.len === 3 * 24 * 4);
+    assert.ok(instWrite, "Expected single upload of 3 x 96-byte instances");
+    // Multi-pass blur: pre-blur clear -> blur clear -> post-blur load
+    assert.ok(renderPassLoads.includes("load"));
+    assert.ok(passDraws.some((d) => d.ic === 1 && d.fi === 0));
+    assert.ok(passDraws.some((d) => d.ic === 2 && d.fi === 1 && d.loadOp === "load"));
+    // _textBlurCanvas drew source-atop tint (NOT double-tinted mainTextCtx)
+    assert.ok(blurTextCtx.calls.some((c) => c[0] === "fillRect" && typeof c[5] === "string" && c[5].startsWith("rgba(30, 40, 60,")));
+    assert.ok(mainTextCtx.calls.some((c) => c[0] === "clearRect"));
+
+    // reducedTransparency disables multi-pass blur and keeps single pass with opaque tint fallback (1 + 1 + 2 = 4 instances)
+    renderPassLoads.length = 0;
+    passDraws.length = 0;
+    gpu.setReducedTransparency(true);
+    gpu.render(frame);
+    assert.equal(passDraws.filter((d) => d.fi === 0 && d.ic === 4).length, 1);
+
+    gpu.destroy();
+  } finally {
+    globalThis.GPUBufferUsage = prevBufUsage;
+    globalThis.GPUTextureUsage = prevTexUsage;
+  }
+});
+
+test("HemoUiHost forwards reducedTransparency option and media query changes to renderer and BATCH_FLAG_REDUCED_TRANSPARENCY", async () => {
+  const wasmBytes = fs.readFileSync(wasmPath);
+  let listener = null;
+  let matchesReducedTransparency = true;
+  const doc = createMockDocument();
+  const canvas = doc.createElement("canvas");
+  const spyCtx = createSpy2DContext();
+  canvas.getContext = () => spyCtx;
+  const renderer = new Canvas2DRenderer(canvas, { document: doc });
+
+  const host = await HemoUiHost.fromSource(wasmBytes, {
+    renderer,
+    document: doc,
+    width: 480,
+    height: 360,
+    dpr: 1,
+    matchMedia: (q) => ({
+      matches: q.includes("reduced-transparency") ? matchesReducedTransparency : false,
+      addEventListener(_ev, fn) { if (q.includes("reduced-transparency")) listener = fn; },
+      removeEventListener() {},
+    }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const pushedFlags = [];
+    const origPush = host.exports.ui_push_events;
+    host.exports = {
+      ...host.exports,
+      ui_push_events: (handle, ptr, len) => {
+        const view = new DataView(host.memory.buffer, ptr >>> 0, len >>> 0);
+        if (len >= 12) pushedFlags.push(view.getUint16(6, true));
+        return origPush(handle, ptr, len);
+      },
+    };
+
+    assert.equal(host._reducedTransparency, true);
+    assert.equal(host.renderer.reducedTransparency, true);
+    host.stepNow();
+    assert.ok(pushedFlags.length >= 1);
+    assert.equal((pushedFlags[pushedFlags.length - 1] & BATCH_FLAG_REDUCED_TRANSPARENCY) !== 0, true);
+
+    assert.ok(listener, "Expected reduced-transparency media query listener");
+    matchesReducedTransparency = false;
+    listener({ matches: false });
+    assert.equal(host._reducedTransparency, false);
+    assert.equal(host.renderer.reducedTransparency, false);
+    host.stepNow();
+    assert.equal((pushedFlags[pushedFlags.length - 1] & BATCH_FLAG_REDUCED_TRANSPARENCY) !== 0, false);
+  } finally {
+    host.destroy();
+  }
+});
+
+test("live web_demo.wasm with reducedMotion=true snaps Light/Dark theme and modal entrance in 1 frame", async () => {
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const host = await HemoUiHost.fromSource(wasmBytes, {
+    width: 1200,
+    height: 700,
+    dpr: 1,
+    reducedMotion: true,
+    reducedTransparency: false,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const f1 = host.stepNow();
+    const lightBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Light mode");
+    assert.ok(lightBtn);
+    const fLight = clickAt(host, lightBtn, BTN_LEFT);
+    // Fix 3: With reducedMotion=true, Light background color snaps immediately AND needsRedraw is false on the same frame!
+    assert.equal(fLight.header.needsRedraw, false, "Expected needsRedraw=false immediately on instant snap");
+    const lightBg = fLight.renderOps.find((op) => op.tag === OP_FILL_RECT && op.rect && op.rect.w >= 1180);
+    assert.ok(lightBg && lightBg.color.r > 230, "Expected immediate light canvas bg with reducedMotion=true");
+
+    // Modal entrance with reducedMotion=true also snaps immediately to full backdrop blur & scale
+    const modalBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Open Dialog");
+    assert.ok(modalBtn);
+    const fModal = clickAt(host, modalBtn, BTN_LEFT);
+    assert.equal(fModal.header.needsRedraw, false, "Expected needsRedraw=false immediately on reducedMotion modal open");
+    assert.ok(
+      fModal.renderOps.some((op) => op.tag === OP_BACKDROP_BLUR && op.blur >= 10),
+      "Expected immediate full modal backdrop blur with reducedMotion=true",
+    );
+    // Modal card must auto-compute height > 0 (not collapse under LayoutSpec.fixed_width)
+    assert.ok(
+      fModal.renderOps.some((op) => op.tag === OP_FILL_GRADIENT_RECT && op.rect.w >= 400 && op.rect.h >= 120),
+      "Expected auto-height modal card >= 120px tall",
+    );
+  } finally {
+    host.destroy();
+  }
+
+  // Animated mode: closing modal mid-flight clears needsRedraw immediately on that frame (0 extra rAFs)
+  const animHost = await HemoUiHost.fromSource(wasmBytes, {
+    width: 1000,
+    height: 680,
+    dpr: 1,
+    reducedMotion: false,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    animHost.stepNow();
+    animHost.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_CHARACTER, ch: "m".codePointAt(0) });
+    const fOpen = animHost.stepNow();
+    assert.equal(fOpen.header.needsRedraw, true);
+
+    animHost.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_ESCAPE, ch: 0 });
+    const fClosed = animHost.stepNow();
+    assert.equal(fClosed.header.needsRedraw, false, "Expected needsRedraw=false immediately when closing modal mid-animation");
+  } finally {
+    animHost.destroy();
+  }
+});
+
+test("live web_demo.wasm TextInput supports caret movement, selection, mid-string edit, SetImeArea, and UTF-8/CJK/emoji", async () => {
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const host = await HemoUiHost.fromSource(wasmBytes, {
+    width: 1000,
+    height: 680,
+    dpr: 1,
+    reducedMotion: true,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const f1 = host.stepNow();
+    const textInput = findNodeRect(f1, A11Y_ROLE_TEXT_INPUT, "Type text");
+    assert.ok(textInput);
+    const fFocus = clickAt(host, textInput, BTN_LEFT);
+    const imeStart = fFocus.cmds.find((c) => c.tag === CMD_SET_IME_AREA);
+    assert.ok(imeStart);
+
+    // Type "abcd", then ArrowLeft twice -> insert 'X' -> "abXcd"
+    for (const ch of "abcd") {
+      host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_CHARACTER, ch: ch.codePointAt(0) });
+    }
+    const fAbcd = host.stepNow();
+    const imeEnd = fAbcd.cmds.find((c) => c.tag === CMD_SET_IME_AREA);
+    assert.ok(imeEnd && imeEnd.rect.x > imeStart.rect.x, "Expected SetImeArea caret x to advance");
+
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_LEFT, ch: 0 });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_LEFT, ch: 0 });
+    const fCaretMid = host.stepNow();
+    const imeMid = fCaretMid.cmds.find((c) => c.tag === CMD_SET_IME_AREA);
+    assert.ok(imeMid && imeMid.rect.x < imeEnd.rect.x, "Expected SetImeArea caret x to move left on ArrowLeft");
+
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_CHARACTER, ch: "X".codePointAt(0) });
+    // Home -> Delete removes 'a' -> "bXcd"
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_HOME, ch: 0 });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_DELETE, ch: 0 });
+    // End -> Shift+Left selects 'd' -> Backspace removes 'd' -> "bXc"
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_END, ch: 0 });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_LEFT, ch: 0, mods: { shift: true } });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_BACKSPACE, ch: 0 });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_ENTER, ch: 0 });
+    const fMidEdited = host.stepNow();
+    assert.ok(
+      fMidEdited.renderStrings.some((s) => s.includes("Submitted: bXc")),
+      `Expected mid-string edit 'bXc', got ${JSON.stringify(fMidEdited.renderStrings)}`,
+    );
+
+    // Ctrl+A selects all -> IME commit UTF-8 CJK + emoji replaces entire string safely
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_CHARACTER, ch: "a".codePointAt(0), mods: { ctrl: true } });
+    host.enqueueEvent({ type: EV_IME_COMMIT, text: "日本🚀" });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_LEFT, ch: 0 });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_BACKSPACE, ch: 0 });
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_ENTER, ch: 0 });
+    const fUtf8 = host.stepNow();
+    // Backspace before rocket emoji removes '本', leaving "日🚀"
+    assert.ok(
+      fUtf8.renderStrings.some((s) => s.includes("Submitted: 日🚀")),
+      `Expected UTF-8 boundary-safe edit '日🚀', got ${JSON.stringify(fUtf8.renderStrings)}`,
+    );
+  } finally {
+    host.destroy();
+  }
+});
+
+test("live web_demo.wasm renders WordWrap at desktop & 390px mobile, Ellipsis truncation, tactile gradients/highlights/blur, and reducedTransparency", async () => {
+  const wasmBytes = fs.readFileSync(wasmPath);
+
+  // 1. Desktop: tactile gradients + top highlights + modal backdrop blur + Ellipsis status truncation
+  const desk = await HemoUiHost.fromSource(wasmBytes, {
+    width: 1000,
+    height: 680,
+    dpr: 1,
+    reducedMotion: true,
+    reducedTransparency: false,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const f1 = desk.stepNow();
+    assert.ok(f1.renderOps.some((op) => op.tag === OP_FILL_GRADIENT_RECT), "Expected tactile OP_FILL_GRADIENT_RECT on cards/buttons");
+    assert.ok(f1.renderOps.some((op) => op.tag === OP_TOP_HIGHLIGHT), "Expected 1px OP_TOP_HIGHLIGHT on cards/buttons");
+
+    // Submit long note so desktop status line truncates cleanly with Ellipsis "..."
+    const textInput = findNodeRect(f1, A11Y_ROLE_TEXT_INPUT, "Type text");
+    assert.ok(textInput);
+    clickAt(desk, textInput, BTN_LEFT);
+    desk.enqueueEvent({
+      type: EV_IME_COMMIT,
+      text: "Very long note designed to test single-line ellipsis truncation on desktop status bar and multiline WordWrap on 390px mobile",
+    });
+    desk.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_ENTER, ch: 0 });
+    const fEllip = desk.stepNow();
+    assert.ok(
+      fEllip.renderStrings.some((s) => s.startsWith("Submitted:") && s.endsWith("...")),
+      `Expected Ellipsis-truncated desktop status string, got ${JSON.stringify(fEllip.renderStrings)}`,
+    );
+
+    // Open modal -> emits BackdropBlur for both modal scrim and modal card
+    const modalBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Open Dialog");
+    assert.ok(modalBtn);
+    const fModal = clickAt(desk, modalBtn, BTN_LEFT);
+    const blurOps = fModal.renderOps.filter((op) => op.tag === OP_BACKDROP_BLUR);
+    assert.ok(blurOps.length >= 2, `Expected scrim + modal OP_BACKDROP_BLUR ops, got ${blurOps.length}`);
+    assert.ok(
+      fModal.renderStrings.some((s) => s.includes("Mirrored into DOM")),
+      "Expected WordWrap modal description",
+    );
+  } finally {
+    desk.destroy();
+  }
+
+  // 2. Reduced transparency suppresses BackdropBlur and renders >= 224 alpha modal scrim
+  const rtHost = await HemoUiHost.fromSource(wasmBytes, {
+    width: 1000,
+    height: 680,
+    dpr: 1,
+    reducedMotion: true,
+    reducedTransparency: true,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const f1 = rtHost.stepNow();
+    const modalBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Open Dialog");
+    assert.ok(modalBtn);
+    const fModal = clickAt(rtHost, modalBtn, BTN_LEFT);
+    assert.equal(
+      fModal.renderOps.some((op) => op.tag === OP_BACKDROP_BLUR),
+      false,
+      "Expected zero OP_BACKDROP_BLUR when reducedTransparency=true",
+    );
+    assert.ok(
+      fModal.renderOps.some((op) => op.tag === OP_FILL_RECT && op.rect.w >= 990 && op.color.a >= 224),
+      "Expected solid scrim >= 224 alpha when reducedTransparency=true",
+    );
+  } finally {
+    rtHost.destroy();
+  }
+
+  // 3. Narrow 390px mobile viewport: WordWrap wraps both initial mono status & long note across >=2 lines within 390px bounds
+  const mobDoc = createMockDocument();
+  const mobCanvas = mobDoc.createElement("canvas");
+  const seenFonts = [];
+  const mobCtx = createSpy2DContext();
+  mobCtx.measureText = (s) => {
+    seenFonts.push(mobCtx.font);
+    const isMono = mobCtx.font.includes("monospace");
+    return { width: s.length * (isMono ? 7.5 : 6.0) };
+  };
+  mobCanvas.getContext = () => mobCtx;
+  const mobRenderer = new Canvas2DRenderer(mobCanvas, { document: mobDoc });
+  const mob = await HemoUiHost.fromSource(wasmBytes, {
+    width: 390,
+    height: 640,
+    dpr: 2,
+    renderer: mobRenderer,
+    document: mobDoc,
+    reducedMotion: true,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const f1 = mob.stepNow();
+    // Fix 1 + 2: initial mono_muted status "Ready — click Fetch API to test non-blocking fetch" wraps cleanly at 390px
+    const initStatusLines = f1.renderOps.filter((op) => {
+      if (op.tag !== OP_DRAW_TEXT) return false;
+      const txt = f1.renderStrings[op.textIndex] ?? "";
+      return txt.includes("Ready") || txt.includes("Fetch API") || txt.includes("non-blocking");
+    });
+    assert.ok(initStatusLines.length >= 1 && initStatusLines.every((op) => op.rect.h > 0 && op.rect.x + op.rect.w <= 390));
+    assert.ok(seenFonts.some((f) => f.includes("monospace")), "Expected hemoui_measure_text_styled to select monospace font");
+
+    const textInput = findNodeRect(f1, A11Y_ROLE_TEXT_INPUT, "Type text");
+    assert.ok(textInput);
+    clickAt(mob, textInput, BTN_LEFT);
+    mob.enqueueEvent({
+      type: EV_IME_COMMIT,
+      text: "Long mobile status description wrapping cleanly across multiple lines inside 390px viewport",
+    });
+    mob.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_ENTER, ch: 0 });
+    const fWrap = mob.stepNow();
+    const wrappedLines = fWrap.renderOps.filter((op) => {
+      if (op.tag !== OP_DRAW_TEXT) return false;
+      if (op.rect.y < textInput.y + textInput.h) return false;
+      const txt = fWrap.renderStrings[op.textIndex] ?? "";
+      return (
+        txt.includes("Submitted:") ||
+        txt.includes("wrapping") ||
+        txt.includes("viewport") ||
+        txt.includes("Ready")
+      );
+    });
+    assert.ok(wrappedLines.length >= 2, `Expected >=2 wrapped lines in 390px mobile view, got ${wrappedLines.length}`);
+    for (const op of wrappedLines) {
+      assert.ok(op.rect.h > 0, "Wrapped line height must be > 0");
+      assert.ok(op.rect.x >= 0 && op.rect.x + op.rect.w <= 390, `Wrapped text overflows 390px: ${JSON.stringify(op.rect)}`);
+    }
+  } finally {
+    mob.destroy();
+  }
+});
+
+test("WebGPURenderer clears _sceneTexA before sampling when OP_BACKDROP_BLUR is first op and threads mono/weight in measureText", () => {
+  const prevBufUsage = globalThis.GPUBufferUsage;
+  const prevTexUsage = globalThis.GPUTextureUsage;
+  globalThis.GPUBufferUsage = { UNIFORM: 1, STORAGE: 2, COPY_DST: 4 };
+  globalThis.GPUTextureUsage = { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, RENDER_ATTACHMENT: 8 };
+  try {
+    const doc = createMockDocument();
+    const surfaceCanvas = doc.createElement("canvas");
+    const textCanvas = doc.createElement("canvas");
+    const textCtx = createSpy2DContext();
+    const seenFonts = [];
+    textCtx.measureText = (s) => {
+      seenFonts.push(textCtx.font);
+      return { width: s.length * 8 };
+    };
+    textCanvas.getContext = () => textCtx;
+
+    const passHistory = [];
+    let texCounter = 0;
+    const mockDevice = {
+      createBuffer({ size }) { return { size, destroy() {} }; },
+      createTexture() {
+        const id = ++texCounter;
+        return { id, createView() { return { texId: id }; }, destroy() {} };
+      },
+      createSampler() { return {}; },
+      createBindGroup() { return {}; },
+      createCommandEncoder() {
+        return {
+          beginRenderPass(desc) {
+            const entry = {
+              texId: desc.colorAttachments[0].view.texId ?? "swap",
+              loadOp: desc.colorAttachments[0].loadOp,
+              draws: 0,
+            };
+            passHistory.push(entry);
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() { entry.draws++; },
+              end() {},
+            };
+          },
+          finish() { return {}; },
+        };
+      },
+      queue: { writeBuffer() {}, submit() {} },
+      lost: null,
+    };
+    const mockGpuCtx = { getCurrentTexture() { return { createView() { return { texId: "swap" }; } }; } };
+    const mockPipeline = { getBindGroupLayout() { return {}; } };
+    const gpu = new WebGPURenderer(
+      surfaceCanvas,
+      textCanvas,
+      mockGpuCtx,
+      mockDevice,
+      "bgra8unorm",
+      mockPipeline,
+      mockDevice.createBuffer({ size: 16 }),
+      { blitPipeline: mockPipeline, blurPipeline: mockPipeline, sampler: {} },
+    );
+    gpu.resize(200, 120, 1);
+
+    gpu.measureText("abc", 12, true, 700);
+    assert.ok(seenFonts[0].startsWith("700 12px ") && seenFonts[0].includes("monospace"));
+
+    // OP_BACKDROP_BLUR as the very first render op (zero prior SDF ops)
+    gpu.render({
+      renderStrings: [],
+      renderOps: [
+        { tag: OP_BACKDROP_BLUR, rect: { x: 10, y: 10, w: 80, h: 40 }, radius: 8, blur: 10, tint: { r: 20, g: 30, b: 40, a: 120 } },
+      ],
+    });
+    // Pass 0 must clear _sceneTexA (texId=1, draws=0) BEFORE pass 1 samples it into _sceneTexB (texId=2)
+    assert.ok(passHistory.length >= 3);
+    assert.equal(passHistory[0].texId, 1);
+    assert.equal(passHistory[0].loadOp, "clear");
+    assert.equal(passHistory[0].draws, 0);
+    assert.equal(passHistory[1].texId, 2);
+    assert.equal(passHistory[1].loadOp, "clear");
+    assert.equal(passHistory[1].draws, 1);
+    gpu.destroy();
+  } finally {
+    globalThis.GPUBufferUsage = prevBufUsage;
+    globalThis.GPUTextureUsage = prevTexUsage;
   }
 });

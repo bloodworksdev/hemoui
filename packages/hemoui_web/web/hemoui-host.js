@@ -4,6 +4,8 @@
 import { DomA11yMirror } from "./hemoui-a11y.js";
 import { Canvas2DRenderer, createRenderer } from "./hemoui-renderer.js";
 import {
+  BATCH_FLAG_REDUCED_MOTION,
+  BATCH_FLAG_REDUCED_TRANSPARENCY,
   BATCH_FLAG_RESYNC_A11Y,
   CMD_HTTP_REQUEST,
   CMD_REGISTER_IMAGE_RGBA,
@@ -17,6 +19,7 @@ import {
   CURSOR_NOT_ALLOWED,
   CURSOR_POINTER,
   CURSOR_TEXT,
+  EV_FRAME_TICK,
   EV_HTTP_RESPONSE,
   EV_IME_CANCEL,
   EV_IME_COMMIT,
@@ -63,6 +66,11 @@ export class HemoUiHost {
         ? globalThis.cancelAnimationFrame.bind(globalThis)
         : (id) => this.clearTimeoutImpl(id)
     );
+    this.nowImpl = options.now ?? (
+      typeof globalThis.performance?.now === "function"
+        ? () => globalThis.performance.now()
+        : () => Date.now()
+    );
 
     this.renderer = options.renderer ?? null;
     this.a11y = options.a11y ?? null;
@@ -99,7 +107,65 @@ export class HemoUiHost {
     this._ownedBitmaps = new Map();
     this._nextImageToken = 1;
     this._domCleanups = [];
+    this._mediaCleanups = [];
     this._composing = false;
+    this._reducedMotion = false;
+    this._reducedTransparency = false;
+    this._prefsDirty = false;
+    this._animating = false;
+    this._lastAnimTimeMs = null;
+    this._initMediaPreferences(options);
+  }
+
+  _initMediaPreferences(options) {
+    const matchMediaFn = options.matchMedia ?? (
+      typeof globalThis.matchMedia === "function"
+        ? globalThis.matchMedia.bind(globalThis)
+        : null
+    );
+    const bindPref = (explicitVal, query, onChange) => {
+      if (typeof explicitVal === "boolean") {
+        onChange(explicitVal, false);
+        return;
+      }
+      if (!matchMediaFn) return;
+      try {
+        const mql = matchMediaFn(query);
+        if (!mql) return;
+        onChange(!!mql.matches, false);
+        const listener = (ev) => onChange(!!ev.matches, true);
+        if (typeof mql.addEventListener === "function") {
+          mql.addEventListener("change", listener);
+          this._mediaCleanups.push(() => mql.removeEventListener("change", listener));
+        } else if (typeof mql.addListener === "function") {
+          mql.addListener(listener);
+          this._mediaCleanups.push(() => mql.removeListener(listener));
+        }
+      } catch {
+        // Ignore unavailable matchMedia in non-browser runtimes
+      }
+    };
+    bindPref(options.reducedMotion, "(prefers-reduced-motion: reduce)", (val, dirty) => {
+      this._reducedMotion = val;
+      if (dirty) {
+        this._prefsDirty = true;
+        this.scheduleFrame();
+      }
+    });
+    bindPref(options.reducedTransparency, "(prefers-reduced-transparency: reduce)", (val, dirty) => {
+      this._reducedTransparency = val;
+      if (this.renderer) {
+        if (typeof this.renderer.setReducedTransparency === "function") {
+          this.renderer.setReducedTransparency(val);
+        } else {
+          this.renderer.reducedTransparency = val;
+        }
+      }
+      if (dirty) {
+        this._prefsDirty = true;
+        this.scheduleFrame();
+      }
+    });
   }
 
   static async fromSource(source, options = {}) {
@@ -135,7 +201,23 @@ export class HemoUiHost {
           const uLen = len >>> 0;
           const text = uLen > 0 ? textDecoder.decode(memU8.subarray(uPtr, uPtr + uLen)) : "";
           const measured = this.renderer
-            ? this.renderer.measureText(text, fontSize)
+            ? this.renderer.measureText(text, fontSize, false, 500)
+            : { w: text.length * fontSize * 0.6, h: fontSize * 1.4 };
+          const view = new DataView(this.memory.buffer);
+          view.setFloat32(outWPtr >>> 0, measured.w, true);
+          view.setFloat32(outHPtr >>> 0, measured.h, true);
+          return 1;
+        },
+        hemoui_measure_text_styled: (ptr, len, fontSize, weight, mono, outWPtr, outHPtr) => {
+          if (!this.memory) return 0;
+          const memU8 = new Uint8Array(this.memory.buffer);
+          const uPtr = ptr >>> 0;
+          const uLen = len >>> 0;
+          const text = uLen > 0 ? textDecoder.decode(memU8.subarray(uPtr, uPtr + uLen)) : "";
+          const isMono = Boolean(mono);
+          const safeWeight = weight >>> 0;
+          const measured = this.renderer
+            ? this.renderer.measureText(text, fontSize, isMono, safeWeight)
             : { w: text.length * fontSize * 0.6, h: fontSize * 1.4 };
           const view = new DataView(this.memory.buffer);
           view.setFloat32(outWPtr >>> 0, measured.w, true);
@@ -170,12 +252,20 @@ export class HemoUiHost {
     }
 
     this._forceA11yResync = true;
+    this._prefsDirty = true;
     if (this.renderer) {
+      if (typeof this.renderer.setReducedTransparency === "function") {
+        this.renderer.setReducedTransparency(this._reducedTransparency);
+      } else {
+        this.renderer.reducedTransparency = this._reducedTransparency;
+      }
       this.renderer.resize(this.width, this.height, this.dpr);
     }
   }
 
   _cancelAsyncWork() {
+    this._animating = false;
+    this._lastAnimTimeMs = null;
     if (this._scheduledRaf !== null) {
       this.cancelRafImpl(this._scheduledRaf);
       this._scheduledRaf = null;
@@ -279,6 +369,13 @@ export class HemoUiHost {
     if (this.destroyed || this.poisoned || this._scheduledRaf !== null) return;
     this._scheduledRaf = this.rafImpl(() => {
       this._scheduledRaf = null;
+      if (this._animating) {
+        const now = this.nowImpl();
+        const rawDt = this._lastAnimTimeMs !== null ? now - this._lastAnimTimeMs : 16;
+        const dtMs = Math.max(0, Math.min(100, Number.isFinite(rawDt) ? rawDt : 16));
+        this._lastAnimTimeMs = now;
+        this._queuedEvents.push({ type: EV_FRAME_TICK, dtMs });
+      }
       this.stepNow();
     });
   }
@@ -288,11 +385,14 @@ export class HemoUiHost {
     if (this.destroyed || this.poisoned || !this.exports) return null;
 
     try {
-      if (this._queuedEvents.length > 0 || this._forceA11yResync) {
-        const flags = this._forceA11yResync ? BATCH_FLAG_RESYNC_A11Y : 0;
+      if (this._queuedEvents.length > 0 || this._forceA11yResync || this._prefsDirty) {
+        let flags = this._forceA11yResync ? BATCH_FLAG_RESYNC_A11Y : 0;
+        if (this._reducedMotion) flags |= BATCH_FLAG_REDUCED_MOTION;
+        if (this._reducedTransparency) flags |= BATCH_FLAG_REDUCED_TRANSPARENCY;
         const batch = encodeEventBatch(this._queuedEvents, flags);
         this._queuedEvents.length = 0;
         this._forceA11yResync = false;
+        this._prefsDirty = false;
 
         const ptr = this._ensureInBuffer(batch.length);
         // Always re-acquire Uint8Array view in case blood_alloc triggered memory.grow.
@@ -329,7 +429,14 @@ export class HemoUiHost {
       }
 
       if (packet.header.needsRedraw) {
+        if (!this._animating) {
+          this._animating = true;
+          this._lastAnimTimeMs = this.nowImpl();
+        }
         this.scheduleFrame();
+      } else {
+        this._animating = false;
+        this._lastAnimTimeMs = null;
       }
       return packet;
     } catch (err) {
@@ -683,7 +790,16 @@ export class HemoUiHost {
       if (this._composing || ev.isComposing) return;
       const mapped = mapDomKeyToWire(ev.key);
       if (!mapped) return;
-      if (ev.key === "Tab" || ev.key === "Backspace" || ev.key === " " || (ev.ctrlKey && ev.key.toLowerCase() === "s")) {
+      if (
+        ev.key === "Tab" ||
+        ev.key === "Backspace" ||
+        ev.key === " " ||
+        ev.key === "ArrowLeft" ||
+        ev.key === "ArrowRight" ||
+        ev.key === "Home" ||
+        ev.key === "End" ||
+        ((ev.ctrlKey || ev.metaKey) && (ev.key.toLowerCase() === "s" || ev.key.toLowerCase() === "a"))
+      ) {
         ev.preventDefault();
       }
       this.enqueueEvent({
@@ -772,7 +888,10 @@ export class HemoUiHost {
     }
     oldRenderer?.destroy();
     this.surfaceCanvas = newCanvas;
-    this.renderer = new Canvas2DRenderer(newCanvas, this.options);
+    this.renderer = new Canvas2DRenderer(newCanvas, {
+      ...this.options,
+      reducedTransparency: this._reducedTransparency,
+    });
     if (cachedImages && typeof this.renderer.importImages === "function") {
       this.renderer.importImages(cachedImages);
     }
@@ -788,6 +907,8 @@ export class HemoUiHost {
     this._cancelAsyncWork();
     for (const fn of this._domCleanups) fn();
     this._domCleanups.length = 0;
+    for (const fn of this._mediaCleanups) fn();
+    this._mediaCleanups.length = 0;
 
     if (!this.poisoned && this.exports) {
       try {
@@ -841,6 +962,11 @@ export async function mountHemoUi(container, wasmSource, options = {}) {
     surfaceCanvas,
     container,
   });
+  if (typeof renderer.setReducedTransparency === "function") {
+    renderer.setReducedTransparency(host._reducedTransparency);
+  } else {
+    renderer.reducedTransparency = host._reducedTransparency;
+  }
   hostRef = host;
   host.attachDom(container, surfaceCanvas, a11y);
   host.stepNow();
