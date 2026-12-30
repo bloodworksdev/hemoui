@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.1.0-alpha.1 (2026-12-30)
+## v0.1.0 (2026-12-30)
 
 Tested with **Blood `v0.0.28`**.
 

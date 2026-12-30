@@ -3,7 +3,7 @@
 [![Written in Blood](https://img.shields.io/badge/Blood-0.0.28-dc2626)](https://github.com/anomalyco/blood)
 [![CI](https://github.com/bloodworksdev/hemoui/actions/workflows/ci.yml/badge.svg)](https://github.com/bloodworksdev/hemoui/actions/workflows/ci.yml)
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-WebAssembly%20157%20KB-2563eb)](https://bloodworksdev.github.io/hemoui/)
-[![Release](https://img.shields.io/github/v/release/bloodworksdev/hemoui?include_prereleases)](https://github.com/bloodworksdev/hemoui/releases)
+[![Release](https://img.shields.io/github/v/release/bloodworksdev/hemoui)](https://github.com/bloodworksdev/hemoui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Pure-core UI foundation written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`, MIT), built for zero-friction parity across **WebAssembly (WebGPU / Canvas2D)**, **Desktop (Windows, macOS, Linux)**, **TUI**, and **Mobile**.
@@ -39,17 +39,17 @@ let _ = hemoui_core.UiRuntime.row(mut rt, 20u64, styles.toolbar, row_spec) { mut
 
 ```sh
 # Pure retained UI core (caps: [], zero FFI, VM-testable)
-blood pkg add github:bloodworksdev/hemoui@v0.1.0-alpha.1 --path packages/hemoui_core
+blood pkg add github:bloodworksdev/hemoui@v0.1.0 --path packages/hemoui_core
 
 # Binary wire codec + single-threaded WebAssembly host runtime (caps: [], zero FFI)
-blood pkg add github:bloodworksdev/hemoui@v0.1.0-alpha.1 --path packages/hemoui_web
+blood pkg add github:bloodworksdev/hemoui@v0.1.0 --path packages/hemoui_web
 ```
 
 ## Compatibility
 
 | `hemoui` Tag | Tested Blood Toolchain | Targets |
 |---|---|---|
-| `v0.1.0-alpha.1` | `0.0.28` | Windows x86_64, Linux x86_64, macOS arm64, WebAssembly (`wasm32-unknown-unknown`) |
+| `v0.1.0` | `0.0.28` | Windows x86_64, Linux x86_64, macOS arm64, WebAssembly (`wasm32-unknown-unknown`) |
 
 > **Pre-alpha notice:** Blood is in `0.x` pre-alpha and breaks frequently before `1.0`. Every `hemoui` release pins and verifies against a specific Blood toolchain version.
 
@@ -89,8 +89,8 @@ node examples/web_demo/serve.mjs
 
 Tracked publicly on the [bloodworksdev Roadmap](https://github.com/orgs/bloodworksdev/projects/1):
 
-- `[UI-01]` (`v0.1.0-alpha.1`, shipped): Pure-Blood retained UI core (`packages/hemoui_core`, `caps: []`, zero FFI)
-- `[UI-02]` (`v0.1.0-alpha.1`, shipped): WebAssembly (`wasm32`) host (`packages/hemoui_web`, `examples/web_demo`) with WebGPU/Canvas2D, DOM a11y mirror, and non-blocking `fetch` bridge
+- `[UI-01]` (`v0.1.0`, shipped): Pure-Blood retained UI core (`packages/hemoui_core`, `caps: []`, zero FFI)
+- `[UI-02]` (`v0.1.0`, shipped): WebAssembly (`wasm32`) host (`packages/hemoui_web`, `examples/web_demo`) with WebGPU/Canvas2D, DOM a11y mirror, and non-blocking `fetch` bridge
 - `[UI-03]` (next): Zero-friction Desktop host (`packages/hemoui_desktop` — Tier 0 CPU blit + Tier 1 OS GPU: D3D11/Metal/Vulkan)
 - `[UI-04]` (later): Composable widget kit (`packages/hemoui_kit`), pure-Blood TUI backend (`packages/hemoui_tui`), and Mobile `staticlib` ABI readiness
 
