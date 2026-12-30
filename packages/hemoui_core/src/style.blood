@@ -1,4 +1,4 @@
-namespace bloodui_core
+namespace hemoui_core
 
 /// Optional visual overrides for one interaction state slot (`base`, `hover`, `active`,
 /// `focus_visible`, `disabled`). Supports full background, foreground/text color (`hover_color`),

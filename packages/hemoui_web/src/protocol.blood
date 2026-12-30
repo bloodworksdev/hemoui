@@ -1,7 +1,7 @@
-namespace bloodui_web
+namespace hemoui_web
 
-/// ASCII `"BUIW"` encoded little-endian (`0x57495542`).
-pub const PROTOCOL_MAGIC: u32 = 1464423746u32
+/// ASCII `"HUIW"` encoded little-endian (`0x57495548`).
+pub const PROTOCOL_MAGIC: u32 = 1464423752u32
 pub const PROTOCOL_VERSION: u16 = 1u16
 
 /// Hard defensive caps against malformed/adversarial binary payloads.
@@ -101,9 +101,9 @@ pub struct FramePacketHeader {
     pub flags: u16
     pub frame_number: u64
     pub layout_passes: u64
-    pub window: bloodui_core.WindowId
-    pub focused: bloodui_core.NodeId
-    pub viewport: bloodui_core.Size
+    pub window: hemoui_core.WindowId
+    pub focused: hemoui_core.NodeId
+    pub viewport: hemoui_core.Size
 }
 
 @derive(Copy, Eq)
@@ -120,24 +120,24 @@ pub fn FrameEncodeOptions.incremental() -> FrameEncodeOptions {
 pub struct DecodedFrame {
     pub header: FramePacketHeader
     pub render_strings: Vec<str>
-    pub render_ops: Vec<bloodui_core.RenderOp>
+    pub render_ops: Vec<hemoui_core.RenderOp>
     pub a11y_strings: Vec<str>
-    pub a11y_deltas: Vec<bloodui_core.A11yDelta>
-    pub cmds: Vec<bloodui_core.HostCmd>
+    pub a11y_deltas: Vec<hemoui_core.A11yDelta>
+    pub cmds: Vec<hemoui_core.HostCmd>
 }
 
 priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
     out.push_u32_le(v.to_bits())
 }
 
-priv fn push_color(mut out: std.bytes.Bytes, c: bloodui_core.Color) {
+priv fn push_color(mut out: std.bytes.Bytes, c: hemoui_core.Color) {
     out.push_byte(c.r)
     out.push_byte(c.g)
     out.push_byte(c.b)
     out.push_byte(c.a)
 }
 
-priv fn push_rect(mut out: std.bytes.Bytes, r: bloodui_core.Rect) {
+priv fn push_rect(mut out: std.bytes.Bytes, r: hemoui_core.Rect) {
     push_f32_le(mut out, r.x)
     push_f32_le(mut out, r.y)
     push_f32_le(mut out, r.w)
@@ -178,20 +178,20 @@ priv fn read_f32(mut r: std.bytes.Reader) -> f32 fails { WireError } {
     v
 }
 
-priv fn read_color(mut r: std.bytes.Reader) -> bloodui_core.Color fails { WireError } {
+priv fn read_color(mut r: std.bytes.Reader) -> hemoui_core.Color fails { WireError } {
     let cr = read_u8(mut r)?
     let cg = read_u8(mut r)?
     let cb = read_u8(mut r)?
     let ca = read_u8(mut r)?
-    bloodui_core.Color { r: cr, g: cg, b: cb, a: ca }
+    hemoui_core.Color { r: cr, g: cg, b: cb, a: ca }
 }
 
-priv fn read_rect(mut r: std.bytes.Reader) -> bloodui_core.Rect fails { WireError } {
+priv fn read_rect(mut r: std.bytes.Reader) -> hemoui_core.Rect fails { WireError } {
     let x = read_f32(mut r)?
     let y = read_f32(mut r)?
     let w = read_f32(mut r)?
     let h = read_f32(mut r)?
-    bloodui_core.Rect { x: x, y: y, w: w, h: h }
+    hemoui_core.Rect { x: x, y: y, w: w, h: h }
 }
 
 priv fn read_len_str(mut r: std.bytes.Reader, max_len: u32) -> str fails { WireError } {
@@ -205,7 +205,7 @@ priv fn read_len_str(mut r: std.bytes.Reader, max_len: u32) -> str fails { WireE
     }
 }
 
-pub fn encode_modifiers(mods: bloodui_core.Modifiers) -> u8 {
+pub fn encode_modifiers(mods: hemoui_core.Modifiers) -> u8 {
     let bits: u8 = 0u8
     if mods.shift { bits = bits | 1u8 }
     if mods.ctrl { bits = bits | 2u8 }
@@ -214,8 +214,8 @@ pub fn encode_modifiers(mods: bloodui_core.Modifiers) -> u8 {
     bits
 }
 
-pub fn decode_modifiers(bits: u8) -> bloodui_core.Modifiers {
-    bloodui_core.Modifiers {
+pub fn decode_modifiers(bits: u8) -> hemoui_core.Modifiers {
+    hemoui_core.Modifiers {
         shift: (bits & 1u8) != 0u8,
         ctrl: (bits & 2u8) != 0u8,
         alt: (bits & 4u8) != 0u8,
@@ -223,7 +223,7 @@ pub fn decode_modifiers(bits: u8) -> bloodui_core.Modifiers {
     }
 }
 
-pub fn encode_mouse_button(btn: bloodui_core.MouseButton) -> u8 {
+pub fn encode_mouse_button(btn: hemoui_core.MouseButton) -> u8 {
     match btn {
         .Left => BTN_LEFT,
         .Right => BTN_RIGHT,
@@ -233,7 +233,7 @@ pub fn encode_mouse_button(btn: bloodui_core.MouseButton) -> u8 {
     }
 }
 
-pub fn decode_mouse_button(tag: u8) -> bloodui_core.MouseButton fails { WireError } {
+pub fn decode_mouse_button(tag: u8) -> hemoui_core.MouseButton fails { WireError } {
     if tag == BTN_LEFT { return .Left }
     if tag == BTN_RIGHT { return .Right }
     if tag == BTN_MIDDLE { return .Middle }
@@ -242,7 +242,7 @@ pub fn decode_mouse_button(tag: u8) -> bloodui_core.MouseButton fails { WireErro
     fail WireError.InvalidTag
 }
 
-pub fn encode_cursor(cursor: bloodui_core.CursorIcon) -> u8 {
+pub fn encode_cursor(cursor: hemoui_core.CursorIcon) -> u8 {
     match cursor {
         .Default => CURSOR_DEFAULT,
         .Pointer => CURSOR_POINTER,
@@ -251,7 +251,7 @@ pub fn encode_cursor(cursor: bloodui_core.CursorIcon) -> u8 {
     }
 }
 
-pub fn decode_cursor(tag: u8) -> bloodui_core.CursorIcon fails { WireError } {
+pub fn decode_cursor(tag: u8) -> hemoui_core.CursorIcon fails { WireError } {
     if tag == CURSOR_DEFAULT { return .Default }
     if tag == CURSOR_POINTER { return .Pointer }
     if tag == CURSOR_TEXT { return .Text }
@@ -259,7 +259,7 @@ pub fn decode_cursor(tag: u8) -> bloodui_core.CursorIcon fails { WireError } {
     fail WireError.InvalidTag
 }
 
-priv fn encode_key(key: bloodui_core.KeyCode) -> (u8, u32) {
+priv fn encode_key(key: hemoui_core.KeyCode) -> (u8, u32) {
     match key {
         .Character { ch } => (KEY_CHARACTER, ch),
         .Enter => (KEY_ENTER, 0u32),
@@ -276,7 +276,7 @@ priv fn encode_key(key: bloodui_core.KeyCode) -> (u8, u32) {
     }
 }
 
-priv fn decode_key(tag: u8, ch: u32) -> bloodui_core.KeyCode fails { WireError } {
+priv fn decode_key(tag: u8, ch: u32) -> hemoui_core.KeyCode fails { WireError } {
     if tag == KEY_CHARACTER {
         if ch > 1114111u32 || (ch >= 55296u32 && ch <= 57343u32) {
             fail WireError.InvalidUtf8
@@ -298,7 +298,7 @@ priv fn decode_key(tag: u8, ch: u32) -> bloodui_core.KeyCode fails { WireError }
 }
 
 /// Encodes a batch of `HostEvent`s into binary wire protocol v1 (used in tests & native bridges).
-pub fn encode_event_batch(events: [bloodui_core.HostEvent], flags: u16, mut out: std.bytes.Bytes) {
+pub fn encode_event_batch(events: [hemoui_core.HostEvent], flags: u16, mut out: std.bytes.Bytes) {
     out.clear()
     out.push_u32_le(PROTOCOL_MAGIC)
     out.push_u16_le(PROTOCOL_VERSION)
@@ -387,7 +387,7 @@ pub fn encode_event_batch(events: [bloodui_core.HostEvent], flags: u16, mut out:
 }
 
 /// Decodes a validated `EventBatch` from wire bytes into `out` (reusing `out`'s allocation).
-pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> EventBatchHeader fails { WireError } {
+pub fn decode_event_batch(data: [u8], mut out: Vec<hemoui_core.HostEvent>) -> EventBatchHeader fails { WireError } {
     out.clear()
     let r = std.bytes.Reader.new(data)
     let magic = read_u32(mut r)?
@@ -414,9 +414,9 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             if w < 0.0 || h < 0.0 || scale <= 0.0 {
                 fail WireError.NonFiniteFloat
             }
-            out.push(bloodui_core.HostEvent.WindowResized {
-                window: bloodui_core.WindowId { raw: win },
-                size: bloodui_core.Size { w: w, h: h },
+            out.push(hemoui_core.HostEvent.WindowResized {
+                window: hemoui_core.WindowId { raw: win },
+                size: hemoui_core.Size { w: w, h: h },
                 scale: scale,
             })
         } else if tag == EV_POINTER_MOVE {
@@ -424,9 +424,9 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             let x = read_f32(mut r)?
             let y = read_f32(mut r)?
             let mods = decode_modifiers(read_u8(mut r)?)
-            out.push(bloodui_core.HostEvent.PointerMove {
-                window: bloodui_core.WindowId { raw: win },
-                pos: bloodui_core.Point { x: x, y: y },
+            out.push(hemoui_core.HostEvent.PointerMove {
+                window: hemoui_core.WindowId { raw: win },
+                pos: hemoui_core.Point { x: x, y: y },
                 mods: mods,
             })
         } else if tag == EV_POINTER_DOWN {
@@ -436,9 +436,9 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             let btn = decode_mouse_button(read_u8(mut r)?)?
             let clicks = read_u8(mut r)?
             let mods = decode_modifiers(read_u8(mut r)?)
-            out.push(bloodui_core.HostEvent.PointerDown {
-                window: bloodui_core.WindowId { raw: win },
-                pos: bloodui_core.Point { x: x, y: y },
+            out.push(hemoui_core.HostEvent.PointerDown {
+                window: hemoui_core.WindowId { raw: win },
+                pos: hemoui_core.Point { x: x, y: y },
                 button: btn,
                 click_count: clicks,
                 mods: mods,
@@ -449,9 +449,9 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             let y = read_f32(mut r)?
             let btn = decode_mouse_button(read_u8(mut r)?)?
             let mods = decode_modifiers(read_u8(mut r)?)
-            out.push(bloodui_core.HostEvent.PointerUp {
-                window: bloodui_core.WindowId { raw: win },
-                pos: bloodui_core.Point { x: x, y: y },
+            out.push(hemoui_core.HostEvent.PointerUp {
+                window: hemoui_core.WindowId { raw: win },
+                pos: hemoui_core.Point { x: x, y: y },
                 button: btn,
                 mods: mods,
             })
@@ -462,9 +462,9 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             let dx = read_f32(mut r)?
             let dy = read_f32(mut r)?
             let mods = decode_modifiers(read_u8(mut r)?)
-            out.push(bloodui_core.HostEvent.Scroll {
-                window: bloodui_core.WindowId { raw: win },
-                pos: bloodui_core.Point { x: x, y: y },
+            out.push(hemoui_core.HostEvent.Scroll {
+                window: hemoui_core.WindowId { raw: win },
+                pos: hemoui_core.Point { x: x, y: y },
                 dx: dx,
                 dy: dy,
                 mods: mods,
@@ -476,8 +476,8 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             let key = decode_key(ktag, kch)?
             let mods = decode_modifiers(read_u8(mut r)?)
             let rep_byte = read_u8(mut r)?
-            out.push(bloodui_core.HostEvent.KeyDown {
-                window: bloodui_core.WindowId { raw: win },
+            out.push(hemoui_core.HostEvent.KeyDown {
+                window: hemoui_core.WindowId { raw: win },
                 key: key,
                 mods: mods,
                 repeat: rep_byte != 0u8,
@@ -487,22 +487,22 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
             let cursor_b = read_u32(mut r)?.to_u64()
             let text = read_len_str(mut r, MAX_TEXT_BYTES)?
             let clamped = if cursor_b > text.len() { text.len() } else { cursor_b }
-            out.push(bloodui_core.HostEvent.ImePreedit {
-                window: bloodui_core.WindowId { raw: win },
+            out.push(hemoui_core.HostEvent.ImePreedit {
+                window: hemoui_core.WindowId { raw: win },
                 text: text,
                 cursor_byte: clamped,
             })
         } else if tag == EV_IME_COMMIT {
             let win = read_u32(mut r)?
             let text = read_len_str(mut r, MAX_TEXT_BYTES)?
-            out.push(bloodui_core.HostEvent.ImeCommit {
-                window: bloodui_core.WindowId { raw: win },
+            out.push(hemoui_core.HostEvent.ImeCommit {
+                window: hemoui_core.WindowId { raw: win },
                 text: text,
             })
         } else if tag == EV_IME_CANCEL {
             let win = read_u32(mut r)?
-            out.push(bloodui_core.HostEvent.ImeCancel {
-                window: bloodui_core.WindowId { raw: win },
+            out.push(hemoui_core.HostEvent.ImeCancel {
+                window: hemoui_core.WindowId { raw: win },
             })
         } else if tag == EV_HTTP_RESPONSE {
             let req_id = read_u64(mut r)?
@@ -512,14 +512,14 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
                 fail WireError.LimitExceeded
             }
             let raw = if r.take(body_len.to_u64()) is .Some(s) { s } else { fail WireError.Truncated }
-            out.push(bloodui_core.HostEvent.HttpResponse {
+            out.push(hemoui_core.HostEvent.HttpResponse {
                 req_id: req_id,
                 status: status,
                 body: raw.to_vec(),
             })
         } else if tag == EV_TIMER_FIRED {
             let timer_id = read_u64(mut r)?
-            out.push(bloodui_core.HostEvent.TimerFired { timer_id: timer_id })
+            out.push(hemoui_core.HostEvent.TimerFired { timer_id: timer_id })
         } else {
             fail WireError.InvalidTag
         }
@@ -531,7 +531,7 @@ pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> E
     EventBatchHeader { flags: flags, event_count: count }
 }
 
-priv fn push_a11y_node_upsert(mut out: std.bytes.Bytes, node: bloodui_core.A11yNode) {
+priv fn push_a11y_node_upsert(mut out: std.bytes.Bytes, node: hemoui_core.A11yNode) {
     out.push_byte(A11Y_UPSERT)
     out.push_u32_le(node.id.index)
     out.push_u32_le(node.id.generation)
@@ -550,8 +550,8 @@ priv fn push_a11y_node_upsert(mut out: std.bytes.Bytes, node: bloodui_core.A11yN
 /// Encodes `rt`'s current `RenderList`, `A11yDelta` (or full A11y snapshot when `options.full_a11y_reset`
 /// is true), and `pending_cmds` into a compact little-endian `FramePacket` inside `out`.
 pub fn encode_frame_packet(
-    rt: bloodui_core.UiRuntime,
-    viewport: bloodui_core.Size,
+    rt: hemoui_core.UiRuntime,
+    viewport: hemoui_core.Size,
     options: FrameEncodeOptions,
     mut out: std.bytes.Bytes,
 ) {
@@ -567,7 +567,7 @@ pub fn encode_frame_packet(
     out.push_u16_le(PROTOCOL_VERSION)
     out.push_u16_le(flags)
     out.push_u64_le(rt.frame_number)
-    out.push_u64_le(bloodui_core.UiRuntime.layout_pass_count(rt))
+    out.push_u64_le(hemoui_core.UiRuntime.layout_pass_count(rt))
     out.push_u32_le(rt.render_list.window.raw)
     out.push_u32_le(rt.focused.index)
     out.push_u32_le(rt.focused.generation)
@@ -630,12 +630,12 @@ pub fn encode_frame_packet(
 
     // Section 4: A11y deltas (or full snapshot on initial mount / resync after trap recovery)
     if options.full_a11y_reset {
-        let extra_focus: u64 = if bloodui_core.NodeId.is_some(rt.focused) { 1 } else { 0 }
+        let extra_focus: u64 = if hemoui_core.NodeId.is_some(rt.focused) { 1 } else { 0 }
         out.push_u32_le((rt.a11y_nodes.len() + extra_focus).to_u32())
         for i in 0..rt.a11y_nodes.len() {
             push_a11y_node_upsert(mut out, rt.a11y_nodes[i])
         }
-        if bloodui_core.NodeId.is_some(rt.focused) {
+        if hemoui_core.NodeId.is_some(rt.focused) {
             out.push_byte(A11Y_FOCUS_CHANGED)
             out.push_u32_le(rt.focused.index)
             out.push_u32_le(rt.focused.generation)
@@ -722,9 +722,9 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
         flags: flags,
         frame_number: frame_number,
         layout_passes: layout_passes,
-        window: bloodui_core.WindowId { raw: win_raw },
-        focused: bloodui_core.NodeId { index: foc_idx, generation: foc_gen },
-        viewport: bloodui_core.Size { w: vw, h: vh },
+        window: hemoui_core.WindowId { raw: win_raw },
+        focused: hemoui_core.NodeId { index: foc_idx, generation: foc_gen },
+        viewport: hemoui_core.Size { w: vw, h: vh },
     }
 
     let rstr_count = read_u32(mut r)?
@@ -734,7 +734,7 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
     }
 
     let op_count = read_u32(mut r)?
-    let render_ops = Vec.with_capacity<bloodui_core.RenderOp>(op_count.to_u64())
+    let render_ops = Vec.with_capacity<hemoui_core.RenderOp>(op_count.to_u64())
     for _ in 0..op_count.to_u64() {
         let tag = read_u8(mut r)?
         if tag == OP_SHADOW_RECT {
@@ -743,7 +743,7 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
             let blur = read_f32(mut r)?
             let offset_y = read_f32(mut r)?
             let radius = read_f32(mut r)?
-            render_ops.push(bloodui_core.RenderOp.ShadowRect {
+            render_ops.push(hemoui_core.RenderOp.ShadowRect {
                 rect: rect,
                 color: color,
                 blur: blur,
@@ -754,13 +754,13 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
             let rect = read_rect(mut r)?
             let color = read_color(mut r)?
             let radius = read_f32(mut r)?
-            render_ops.push(bloodui_core.RenderOp.FillRect { rect: rect, color: color, radius: radius })
+            render_ops.push(hemoui_core.RenderOp.FillRect { rect: rect, color: color, radius: radius })
         } else if tag == OP_STROKE_RECT {
             let rect = read_rect(mut r)?
             let color = read_color(mut r)?
             let width = read_f32(mut r)?
             let radius = read_f32(mut r)?
-            render_ops.push(bloodui_core.RenderOp.StrokeRect {
+            render_ops.push(hemoui_core.RenderOp.StrokeRect {
                 rect: rect,
                 color: color,
                 width: width,
@@ -768,15 +768,15 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
             })
         } else if tag == OP_PUSH_CLIP {
             let rect = read_rect(mut r)?
-            render_ops.push(bloodui_core.RenderOp.PushClip { rect: rect })
+            render_ops.push(hemoui_core.RenderOp.PushClip { rect: rect })
         } else if tag == OP_POP_CLIP {
-            render_ops.push(bloodui_core.RenderOp.PopClip)
+            render_ops.push(hemoui_core.RenderOp.PopClip)
         } else if tag == OP_DRAW_TEXT {
             let rect = read_rect(mut r)?
             let tidx = read_u32(mut r)?
             let color = read_color(mut r)?
             let align = read_u8(mut r)?
-            render_ops.push(bloodui_core.RenderOp.DrawText {
+            render_ops.push(hemoui_core.RenderOp.DrawText {
                 rect: rect,
                 text_index: tidx,
                 color: color,
@@ -794,7 +794,7 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
     }
 
     let delta_count = read_u32(mut r)?
-    let a11y_deltas = Vec.with_capacity<bloodui_core.A11yDelta>(delta_count.to_u64())
+    let a11y_deltas = Vec.with_capacity<hemoui_core.A11yDelta>(delta_count.to_u64())
     for _ in 0..delta_count.to_u64() {
         let tag = read_u8(mut r)?
         if tag == A11Y_UPSERT {
@@ -807,10 +807,10 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
             let bounds = read_rect(mut r)?
             let name_idx = read_u32(mut r)?
             let val_idx = read_u32(mut r)?
-            a11y_deltas.push(bloodui_core.A11yDelta.Upsert {
-                node: bloodui_core.A11yNode {
-                    id: bloodui_core.NodeId { index: id_idx, generation: id_gen },
-                    parent: bloodui_core.NodeId { index: par_idx, generation: par_gen },
+            a11y_deltas.push(hemoui_core.A11yDelta.Upsert {
+                node: hemoui_core.A11yNode {
+                    id: hemoui_core.NodeId { index: id_idx, generation: id_gen },
+                    parent: hemoui_core.NodeId { index: par_idx, generation: par_gen },
                     role: role,
                     bounds: bounds,
                     name_index: name_idx,
@@ -824,14 +824,14 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
         } else if tag == A11Y_REMOVE {
             let id_idx = read_u32(mut r)?
             let id_gen = read_u32(mut r)?
-            a11y_deltas.push(bloodui_core.A11yDelta.Remove {
-                id: bloodui_core.NodeId { index: id_idx, generation: id_gen },
+            a11y_deltas.push(hemoui_core.A11yDelta.Remove {
+                id: hemoui_core.NodeId { index: id_idx, generation: id_gen },
             })
         } else if tag == A11Y_FOCUS_CHANGED {
             let id_idx = read_u32(mut r)?
             let id_gen = read_u32(mut r)?
-            a11y_deltas.push(bloodui_core.A11yDelta.FocusChanged {
-                id: bloodui_core.NodeId { index: id_idx, generation: id_gen },
+            a11y_deltas.push(hemoui_core.A11yDelta.FocusChanged {
+                id: hemoui_core.NodeId { index: id_idx, generation: id_gen },
             })
         } else {
             fail WireError.InvalidTag
@@ -839,39 +839,39 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
     }
 
     let cmd_count = read_u32(mut r)?
-    let cmds = Vec.with_capacity<bloodui_core.HostCmd>(cmd_count.to_u64())
+    let cmds = Vec.with_capacity<hemoui_core.HostCmd>(cmd_count.to_u64())
     for _ in 0..cmd_count.to_u64() {
         let tag = read_u8(mut r)?
         if tag == CMD_SET_CURSOR {
             let win = read_u32(mut r)?
             let cursor = decode_cursor(read_u8(mut r)?)?
-            cmds.push(bloodui_core.HostCmd.SetCursor {
-                window: bloodui_core.WindowId { raw: win },
+            cmds.push(hemoui_core.HostCmd.SetCursor {
+                window: hemoui_core.WindowId { raw: win },
                 cursor: cursor,
             })
         } else if tag == CMD_SET_CLIPBOARD {
             let text = read_len_str(mut r, MAX_TEXT_BYTES)?
-            cmds.push(bloodui_core.HostCmd.SetClipboard { text: text })
+            cmds.push(hemoui_core.HostCmd.SetClipboard { text: text })
         } else if tag == CMD_SET_IME_AREA {
             let win = read_u32(mut r)?
             let rect = read_rect(mut r)?
-            cmds.push(bloodui_core.HostCmd.SetImeArea {
-                window: bloodui_core.WindowId { raw: win },
+            cmds.push(hemoui_core.HostCmd.SetImeArea {
+                window: hemoui_core.WindowId { raw: win },
                 rect: rect,
             })
         } else if tag == CMD_HTTP_REQUEST {
             let req_id = read_u64(mut r)?
             let method = read_len_str(mut r, 32u32)?
             let url = read_len_str(mut r, MAX_TEXT_BYTES)?
-            cmds.push(bloodui_core.HostCmd.HttpRequest { req_id: req_id, method: method, url: url })
+            cmds.push(hemoui_core.HostCmd.HttpRequest { req_id: req_id, method: method, url: url })
         } else if tag == CMD_SET_TIMER {
             let timer_id = read_u64(mut r)?
             let delay_ms = read_u64(mut r)?
-            cmds.push(bloodui_core.HostCmd.SetTimer { timer_id: timer_id, delay_ms: delay_ms })
+            cmds.push(hemoui_core.HostCmd.SetTimer { timer_id: timer_id, delay_ms: delay_ms })
         } else if tag == CMD_REQUEST_REDRAW {
             let win = read_u32(mut r)?
-            cmds.push(bloodui_core.HostCmd.RequestRedraw {
-                window: bloodui_core.WindowId { raw: win },
+            cmds.push(hemoui_core.HostCmd.RequestRedraw {
+                window: hemoui_core.WindowId { raw: win },
             })
         } else {
             fail WireError.InvalidTag

@@ -3,12 +3,12 @@ Package {
     version: "0.1.0"
     caps: []
     deps: [
-        Dep { name: "bloodui_core", caps: [] }
-        Dep { name: "bloodui_web", caps: [] }
+        Dep { name: "hemoui_core", caps: [] }
+        Dep { name: "hemoui_web", caps: [] }
     ]
     ffi: Ffi {
         symbols: [
-            "bloodui_measure_text"
+            "hemoui_measure_text"
             "ui_init"
             "ui_push_events"
             "ui_step"

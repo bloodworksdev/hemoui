@@ -1,4 +1,4 @@
-namespace bloodui_core
+namespace hemoui_core
 
 pub const KIND_ROOT: u8 = 0u8
 pub const KIND_ROW: u8 = 1u8

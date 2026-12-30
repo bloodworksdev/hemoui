@@ -1,5 +1,5 @@
 Package {
-    name: "bloodui_core"
+    name: "hemoui_core"
     version: "0.1.0"
     caps: []
     test_deps: [

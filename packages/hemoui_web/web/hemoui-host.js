@@ -1,8 +1,8 @@
 // Trap-safe WebAssembly UI host managing linear memory views, std.hot opaque handles,
 // non-blocking browser fetch() / setTimeout() command execution, and DOM input/a11y sync.
 
-import { DomA11yMirror } from "./bloodui-a11y.js";
-import { Canvas2DRenderer, createRenderer } from "./bloodui-renderer.js";
+import { DomA11yMirror } from "./hemoui-a11y.js";
+import { Canvas2DRenderer, createRenderer } from "./hemoui-renderer.js";
 import {
   BATCH_FLAG_RESYNC_A11Y,
   CMD_HTTP_REQUEST,
@@ -29,7 +29,7 @@ import {
   encodeEventBatch,
   mapDomButtonToWire,
   mapDomKeyToWire,
-} from "./bloodui-wire.js";
+} from "./hemoui-wire.js";
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder("utf-8", { fatal: false });
@@ -43,7 +43,7 @@ function cursorCss(cursor) {
   }
 }
 
-export class BloodUiHost {
+export class HemoUiHost {
   constructor(wasmModule, options = {}) {
     this.wasmModule = wasmModule;
     this.options = options;
@@ -109,10 +109,10 @@ export class BloodUiHost {
       const bytes = await resp.arrayBuffer();
       wasmModule = await WebAssembly.compile(bytes);
     } else {
-      throw new TypeError("BloodUiHost.fromSource expects a URL, Uint8Array, ArrayBuffer, or WebAssembly.Module");
+      throw new TypeError("HemoUiHost.fromSource expects a URL, Uint8Array, ArrayBuffer, or WebAssembly.Module");
     }
 
-    const host = new BloodUiHost(wasmModule, options);
+    const host = new HemoUiHost(wasmModule, options);
     await host._instantiateFresh();
     return host;
   }
@@ -120,7 +120,7 @@ export class BloodUiHost {
   _buildImports() {
     return {
       env: {
-        bloodui_measure_text: (ptr, len, fontSize, outWPtr, outHPtr) => {
+        hemoui_measure_text: (ptr, len, fontSize, outWPtr, outHPtr) => {
           if (!this.memory) return 0;
           const memU8 = new Uint8Array(this.memory.buffer);
           const uPtr = ptr >>> 0;
@@ -158,7 +158,7 @@ export class BloodUiHost {
     const handle = this.exports.ui_init(this.width, this.height, this.dpr);
     this.handle = typeof handle === "bigint" ? handle : BigInt(handle);
     if (this.handle === 0n) {
-      throw new Error("BloodUI Wasm ui_init returned null handle");
+      throw new Error("HemoUI Wasm ui_init returned null handle");
     }
 
     this._forceA11yResync = true;
@@ -282,7 +282,7 @@ export class BloodUiHost {
       const outPtr = this._ensureOutBuffer(frameLen);
       const copied = this.exports.ui_read_output(this.handle, outPtr, frameLen) >>> 0;
       if (copied !== frameLen) {
-        throw new Error(`BloodUI ui_read_output short copy (${copied} != ${frameLen})`);
+        throw new Error(`HemoUI ui_read_output short copy (${copied} != ${frameLen})`);
       }
 
       // Copy out of Wasm linear memory before executing host commands or re-entrancy.
@@ -610,7 +610,7 @@ export class BloodUiHost {
   }
 }
 
-export async function mountBloodUi(container, wasmSource, options = {}) {
+export async function mountHemoUi(container, wasmSource, options = {}) {
   container.style.position = container.style.position || "relative";
   if (!container.hasAttribute("tabindex")) {
     container.setAttribute("tabindex", "0");
@@ -632,7 +632,7 @@ export async function mountBloodUi(container, wasmSource, options = {}) {
     appLabel: options.appLabel,
   });
 
-  const host = await BloodUiHost.fromSource(wasmSource, {
+  const host = await HemoUiHost.fromSource(wasmSource, {
     ...options,
     width,
     height,

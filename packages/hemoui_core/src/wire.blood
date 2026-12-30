@@ -1,4 +1,4 @@
-namespace bloodui_core
+namespace hemoui_core
 
 /// Full desktop & web mouse button set (fixing single-button limitations).
 @derive(Copy, Eq)

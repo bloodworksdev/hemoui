@@ -1,8 +1,8 @@
 Workspace {
     toolchain: "0.0.28"
     members: [
-        "packages/bloodui_core"
-        "packages/bloodui_web"
+        "packages/hemoui_core"
+        "packages/hemoui_web"
         "examples/web_demo"
     ]
 }

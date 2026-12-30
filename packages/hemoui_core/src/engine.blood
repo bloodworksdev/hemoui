@@ -1,4 +1,4 @@
-namespace bloodui_core
+namespace hemoui_core
 
 /// Overlay Z-layering and backdrop behavior options (avoids ambiguous boolean flags).
 @derive(Copy, Eq)

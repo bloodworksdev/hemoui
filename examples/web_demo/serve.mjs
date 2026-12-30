@@ -28,7 +28,7 @@ const server = http.createServer((req, res) => {
     statusHits++;
     const payload = JSON.stringify({
       ok: true,
-      service: "bloodui_web",
+      service: "hemoui_web",
       hits: statusHits,
       singleThreadSafe: true,
     });
@@ -58,5 +58,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(port, "127.0.0.1", () => {
-  console.log(`bloodui web_demo listening on http://127.0.0.1:${port}/examples/web_demo/index.html`);
+  console.log(`hemoui web_demo listening on http://127.0.0.1:${port}/examples/web_demo/index.html`);
 });

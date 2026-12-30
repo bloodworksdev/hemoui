@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>bloodui WebAssembly Host</title>
+    <title>HemoUI — WebAssembly Live Demo</title>
     <style>
       :root {
         color-scheme: dark;
@@ -12,6 +12,7 @@
         --border: #253047;
         --text: #e6ecf8;
         --muted: #93a1bc;
+        --accent: #60a5fa;
       }
       * {
         box-sizing: border-box;
@@ -35,8 +36,23 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        gap: 16px;
+        flex-wrap: wrap;
+        gap: 12px;
         min-height: 36px;
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+      }
+      .brand a {
+        color: var(--text);
+        font-size: 14px;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .brand a:hover {
+        color: var(--accent);
       }
       .controls {
         display: flex;
@@ -64,11 +80,12 @@
       .meta {
         font-size: 13px;
         color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
       }
       #app-stage {
         position: relative;
         flex: 1 1 auto;
-        min-height: 460px;
+        min-height: 480px;
         border: 1px solid var(--border);
         border-radius: 12px;
         overflow: hidden;
@@ -80,14 +97,17 @@
   <body>
     <div class="shell">
       <div class="toolbar">
-        <div class="controls">
-          <label for="backend-select">Renderer</label>
-          <select id="backend-select">
-            <option value="auto" selected>Auto (WebGPU / Canvas2D)</option>
-            <option value="webgpu">WebGPU</option>
-            <option value="canvas2d">Canvas2D</option>
-          </select>
-          <button id="trap-btn" type="button">Test trap recovery</button>
+        <div class="brand">
+          <a href="https://github.com/bloodworksdev/hemoui" target="_blank" rel="noopener noreferrer">bloodworksdev/hemoui</a>
+          <div class="controls">
+            <label for="backend-select">Renderer</label>
+            <select id="backend-select">
+              <option value="auto" selected>Auto (WebGPU / Canvas2D)</option>
+              <option value="webgpu">WebGPU</option>
+              <option value="canvas2d">Canvas2D</option>
+            </select>
+            <button id="trap-btn" type="button">Test trap recovery</button>
+          </div>
         </div>
         <div class="meta" id="host-status">Loading WebAssembly module...</div>
       </div>
@@ -95,7 +115,7 @@
     </div>
 
     <script type="module">
-      import { mountBloodUi } from "../../packages/bloodui_web/web/index.js";
+      import { mountHemoUi } from "../../packages/hemoui_web/web/index.js";
 
       const stage = document.getElementById("app-stage");
       const statusEl = document.getElementById("host-status");
@@ -103,6 +123,19 @@
       const trapBtn = document.getElementById("trap-btn");
 
       let host = null;
+
+      async function demoFetch(url, init) {
+        if (url === "/api/status") {
+          try {
+            const resp = await fetch(url, init);
+            if (resp.ok) return resp;
+          } catch (_err) {
+            // Fall through to static asset on GitHub Pages
+          }
+          return fetch("./api/status.json", init);
+        }
+        return fetch(url, init);
+      }
 
       function updateStatus(extra = "") {
         if (!host) return;
@@ -117,14 +150,15 @@
           host = null;
         }
         statusEl.textContent = "Loading WebAssembly module...";
-        host = await mountBloodUi(stage, "./dist/web_demo.wasm", {
+        host = await mountHemoUi(stage, "./dist/web_demo.wasm", {
           backend,
-          appLabel: "bloodui WebAssembly Demo",
+          fetch: demoFetch,
+          appLabel: "HemoUI WebAssembly Demo",
           onTrapRecovery: (_err, count) => {
             updateStatus(`Recovered cleanly (#${count})`);
           },
         });
-        window.__blooduiHost = host;
+        window.__hemouiHost = host;
         updateStatus();
       }
 

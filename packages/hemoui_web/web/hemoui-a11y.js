@@ -1,6 +1,6 @@
-// Live semantic DOM accessibility & IME mirror synchronized from BloodUI A11yDelta packets.
+// Live semantic DOM accessibility & IME mirror synchronized from HemoUI A11yDelta packets.
 // Keeps screen readers, ARIA roles/states, focus traversal, and native CJK/dead-key IME
-// candidate positioning aligned 1:1 with the retained bloodui_core arena.
+// candidate positioning aligned 1:1 with the retained hemoui_core arena.
 
 import {
   A11Y_FOCUS_CHANGED,
@@ -14,7 +14,7 @@ import {
   A11Y_ROLE_WINDOW,
   A11Y_UPSERT,
   NODE_NONE_INDEX,
-} from "./bloodui-wire.js";
+} from "./hemoui-wire.js";
 
 function nodeKey(id) {
   return `${id.index >>> 0}:${id.generation >>> 0}`;
@@ -71,9 +71,9 @@ export class DomA11yMirror {
     this.focusedKey = null;
 
     this.root = this.doc.createElement("div");
-    this.root.setAttribute("data-bloodui-a11y", "root");
+    this.root.setAttribute("data-hemoui-a11y", "root");
     this.root.setAttribute("role", "application");
-    this.root.setAttribute("aria-label", options.appLabel ?? "BloodUI application");
+    this.root.setAttribute("aria-label", options.appLabel ?? "HemoUI application");
     this.root.style.position = "absolute";
     this.root.style.inset = "0";
     this.root.style.overflow = "hidden";
@@ -84,7 +84,7 @@ export class DomA11yMirror {
     // Hidden positioned IME input proxy synced with HostCmd.SetImeArea.
     this.imeInput = this.doc.createElement("input");
     this.imeInput.setAttribute("type", "text");
-    this.imeInput.setAttribute("data-bloodui-ime", "true");
+    this.imeInput.setAttribute("data-hemoui-ime", "true");
     this.imeInput.setAttribute("aria-hidden", "true");
     this.imeInput.setAttribute("tabindex", "-1");
     this.imeInput.style.position = "absolute";
@@ -135,7 +135,7 @@ export class DomA11yMirror {
         entry.el.parentNode.removeChild(entry.el);
       }
       const el = createElementForRole(this.doc, node.role);
-      el.setAttribute("data-bloodui-node", key);
+      el.setAttribute("data-hemoui-node", key);
       el.style.position = "absolute";
       el.style.pointerEvents = "none";
       this.root.appendChild(el);

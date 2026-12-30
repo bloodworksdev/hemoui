@@ -1,4 +1,4 @@
-namespace bloodui_web
+namespace hemoui_web
 
 /// Standard C-ABI / Wasm export status codes (never rely on traps for recoverable errors).
 pub const ABI_OK: i32 = 0

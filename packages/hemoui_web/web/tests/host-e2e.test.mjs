@@ -13,7 +13,7 @@ import {
   BTN_RIGHT,
   BTN_X1,
   BTN_X2,
-  BloodUiHost,
+  HemoUiHost,
   CMD_HTTP_REQUEST,
   CMD_SET_CURSOR,
   CMD_SET_IME_AREA,
@@ -195,7 +195,7 @@ test("live web_demo.wasm E2E: multi-button mouse, IME, shortcuts, modal a11y, 2D
     destroy() {},
   };
 
-  const host = await BloodUiHost.fromSource(wasmBytes, {
+  const host = await HemoUiHost.fromSource(wasmBytes, {
     width: 960,
     height: 640,
     dpr: 2,
@@ -206,11 +206,11 @@ test("live web_demo.wasm E2E: multi-button mouse, IME, shortcuts, modal a11y, 2D
   });
 
   try {
-    // 1. First frame: invokes env.bloodui_measure_text import + full DOM a11y mount
+    // 1. First frame: invokes env.hemoui_measure_text import + full DOM a11y mount
     const f1 = host.stepNow();
     assert.ok(f1);
     assert.equal(f1.header.fullA11yReset, true);
-    assert.ok(measureCalls > 0, "Expected Wasm to call env.bloodui_measure_text import");
+    assert.ok(measureCalls > 0, "Expected Wasm to call env.hemoui_measure_text import");
     assert.ok(f1.renderOps.length > 0);
     assert.ok(a11y.nodes.size >= 8);
 
@@ -358,7 +358,7 @@ test("non-blocking fetch & timer bridge handles 200 JSON, 503 HTML, binary octet
   let fetchIndex = 0;
   let scheduledTimers = [];
 
-  const host = await BloodUiHost.fromSource(wasmBytes, {
+  const host = await HemoUiHost.fromSource(wasmBytes, {
     width: 960,
     height: 640,
     dpr: 1,
@@ -425,7 +425,7 @@ test("trap safety discards poisoned Wasm instance, re-instantiates fresh, and re
   const a11y = new DomA11yMirror(container, { document: doc });
 
   let recoveryEvents = 0;
-  const host = await BloodUiHost.fromSource(wasmBytes, {
+  const host = await HemoUiHost.fromSource(wasmBytes, {
     width: 800,
     height: 600,
     dpr: 1,

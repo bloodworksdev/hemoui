@@ -1,6 +1,6 @@
-// Zero-dependency binary wire protocol v1 codec mirroring `packages/bloodui_web/src/protocol.blood`.
+// Zero-dependency binary wire protocol v1 codec mirroring `packages/hemoui_web/src/protocol.blood`.
 
-export const PROTOCOL_MAGIC = 0x57495542; // "BUIW" little-endian
+export const PROTOCOL_MAGIC = 0x57495548; // "HUIW" little-endian
 export const PROTOCOL_VERSION = 1;
 
 export const BATCH_FLAG_RESYNC_A11Y = 1;
@@ -159,7 +159,7 @@ class ByteReader {
 
   need(n) {
     if (n < 0 || this.pos + n > this.bytes.byteLength) {
-      throw new RangeError(`BloodUI wire packet truncated at offset ${this.pos} (needed ${n})`);
+      throw new RangeError(`HemoUI wire packet truncated at offset ${this.pos} (needed ${n})`);
     }
   }
 
@@ -194,7 +194,7 @@ class ByteReader {
     const v = this.view.getFloat32(this.pos, true);
     this.pos += 4;
     if (!Number.isFinite(v)) {
-      throw new RangeError(`BloodUI wire packet contains non-finite float at offset ${this.pos - 4}`);
+      throw new RangeError(`HemoUI wire packet contains non-finite float at offset ${this.pos - 4}`);
     }
     return v;
   }
@@ -232,7 +232,7 @@ export function encodeModifiers(mods) {
 
 export function mapDomButtonToWire(domButton) {
   // DOM MouseEvent.button: 0=Left, 1=Middle, 2=Right, 3=X1, 4=X2
-  // bloodui_core:          0=Left, 1=Right,  2=Middle, 3=X1, 4=X2
+  // hemoui_core:          0=Left, 1=Right,  2=Middle, 3=X1, 4=X2
   switch (domButton) {
     case 0: return BTN_LEFT;
     case 1: return BTN_MIDDLE;
@@ -362,7 +362,7 @@ export function encodeEventBatch(events, flags = 0) {
         w.u64(ev.timerId);
         break;
       default:
-        throw new Error(`Unknown BloodUI wire event type: ${ev.type}`);
+        throw new Error(`Unknown HemoUI wire event type: ${ev.type}`);
     }
   }
   return w.finish();
@@ -372,11 +372,11 @@ export function decodeFramePacket(bytes) {
   const r = new ByteReader(bytes);
   const magic = r.u32();
   if (magic !== PROTOCOL_MAGIC) {
-    throw new Error(`Invalid BloodUI frame magic: 0x${magic.toString(16)}`);
+    throw new Error(`Invalid HemoUI frame magic: 0x${magic.toString(16)}`);
   }
   const version = r.u16();
   if (version !== PROTOCOL_VERSION) {
-    throw new Error(`Unsupported BloodUI wire version: ${version}`);
+    throw new Error(`Unsupported HemoUI wire version: ${version}`);
   }
   const flags = r.u16();
   const frameNumber = r.u64();
@@ -448,7 +448,7 @@ export function decodeFramePacket(bytes) {
         };
         break;
       default:
-        throw new Error(`Unknown BloodUI render op tag: ${tag}`);
+        throw new Error(`Unknown HemoUI render op tag: ${tag}`);
     }
   }
 
@@ -490,7 +490,7 @@ export function decodeFramePacket(bytes) {
     } else if (tag === A11Y_FOCUS_CHANGED) {
       a11yDeltas[i] = { tag, id: { index: r.u32(), generation: r.u32() } };
     } else {
-      throw new Error(`Unknown BloodUI a11y delta tag: ${tag}`);
+      throw new Error(`Unknown HemoUI a11y delta tag: ${tag}`);
     }
   }
 
@@ -518,12 +518,12 @@ export function decodeFramePacket(bytes) {
         cmds[i] = { tag, window: r.u32() };
         break;
       default:
-        throw new Error(`Unknown BloodUI host cmd tag: ${tag}`);
+        throw new Error(`Unknown HemoUI host cmd tag: ${tag}`);
     }
   }
 
   if (r.remaining() !== 0) {
-    throw new Error(`BloodUI frame packet has ${r.remaining()} trailing bytes`);
+    throw new Error(`HemoUI frame packet has ${r.remaining()} trailing bytes`);
   }
 
   return { header, renderStrings, renderOps, a11yStrings, a11yDeltas, cmds };

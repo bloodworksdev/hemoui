@@ -1,9 +1,9 @@
 Package {
-    name: "bloodui_web"
+    name: "hemoui_web"
     version: "0.1.0"
     caps: []
     deps: [
-        Dep { name: "bloodui_core", caps: [] }
+        Dep { name: "hemoui_core", caps: [] }
     ]
     test_deps: [
         Dep { name: "verify", source: .Blood }

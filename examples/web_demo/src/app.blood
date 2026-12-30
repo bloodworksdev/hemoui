@@ -5,21 +5,21 @@ pub const SHORTCUT_SAVE: u32 = 2u32
 
 @derive(Copy)
 pub struct DemoStyles {
-    pub canvas_bg: bloodui_core.StyleId
-    pub card: bloodui_core.StyleId
-    pub title: bloodui_core.StyleId
-    pub muted_label: bloodui_core.StyleId
-    pub primary_btn: bloodui_core.StyleId
-    pub secondary_btn: bloodui_core.StyleId
-    pub input: bloodui_core.StyleId
-    pub scroll_box: bloodui_core.StyleId
-    pub row_item: bloodui_core.StyleId
-    pub modal: bloodui_core.StyleId
+    pub canvas_bg: hemoui_core.StyleId
+    pub card: hemoui_core.StyleId
+    pub title: hemoui_core.StyleId
+    pub muted_label: hemoui_core.StyleId
+    pub primary_btn: hemoui_core.StyleId
+    pub secondary_btn: hemoui_core.StyleId
+    pub input: hemoui_core.StyleId
+    pub scroll_box: hemoui_core.StyleId
+    pub row_item: hemoui_core.StyleId
+    pub modal: hemoui_core.StyleId
 }
 
 /// Unified application state shared cleanly across Desktop, VM tests, and Web/WASM.
 pub struct DemoApp {
-    pub session: bloodui_web.WebSession
+    pub session: hemoui_web.WebSession
     pub styles: DemoStyles
     pub left_clicks: i64
     pub right_clicks: u64
@@ -32,238 +32,238 @@ pub struct DemoApp {
     pub submitted_note: str
 }
 
-priv fn build_styles(mut sheet: bloodui_core.StyleSheet) -> DemoStyles {
-    let canvas_bg = bloodui_core.StyleSheet.insert(
+priv fn build_styles(mut sheet: hemoui_core.StyleSheet) -> DemoStyles {
+    let canvas_bg = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule.plain(
-            bloodui_core.Color.rgb(13u8, 16u8, 23u8),
-            bloodui_core.Color.rgb(236u8, 240u8, 248u8),
+        move hemoui_core.StyleRule.plain(
+            hemoui_core.Color.rgb(13u8, 16u8, 23u8),
+            hemoui_core.Color.rgb(236u8, 240u8, 248u8),
         ),
     )
 
-    let card_base = bloodui_core.StateSlot.with_radius(
-        bloodui_core.StateSlot.with_border(
-            bloodui_core.StateSlot.with_fg(
-                bloodui_core.StateSlot.with_bg(
-                    bloodui_core.StateSlot.empty(),
-                    bloodui_core.Color.rgb(22u8, 27u8, 38u8),
+    let card_base = hemoui_core.StateSlot.with_radius(
+        hemoui_core.StateSlot.with_border(
+            hemoui_core.StateSlot.with_fg(
+                hemoui_core.StateSlot.with_bg(
+                    hemoui_core.StateSlot.empty(),
+                    hemoui_core.Color.rgb(22u8, 27u8, 38u8),
                 ),
-                bloodui_core.Color.rgb(232u8, 237u8, 246u8),
+                hemoui_core.Color.rgb(232u8, 237u8, 246u8),
             ),
-            bloodui_core.Color.rgb(45u8, 55u8, 72u8),
+            hemoui_core.Color.rgb(45u8, 55u8, 72u8),
             1.0,
         ),
         10.0,
     )
-    let card = bloodui_core.StyleSheet.insert(
+    let card = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
+        move hemoui_core.StyleRule {
             base: card_base,
-            hover: bloodui_core.StateSlot.empty(),
-            active: bloodui_core.StateSlot.empty(),
-            focus_visible: bloodui_core.StateSlot.empty(),
-            disabled: bloodui_core.StateSlot.empty(),
+            hover: hemoui_core.StateSlot.empty(),
+            active: hemoui_core.StateSlot.empty(),
+            focus_visible: hemoui_core.StateSlot.empty(),
+            disabled: hemoui_core.StateSlot.empty(),
         },
     )
 
-    let title = bloodui_core.StyleSheet.insert(
+    let title = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule.plain(
-            bloodui_core.Color.transparent(),
-            bloodui_core.Color.rgb(245u8, 248u8, 255u8),
+        move hemoui_core.StyleRule.plain(
+            hemoui_core.Color.transparent(),
+            hemoui_core.Color.rgb(245u8, 248u8, 255u8),
         ),
     )
 
-    let muted_label = bloodui_core.StyleSheet.insert(
+    let muted_label = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule.plain(
-            bloodui_core.Color.transparent(),
-            bloodui_core.Color.rgb(156u8, 168u8, 190u8),
+        move hemoui_core.StyleRule.plain(
+            hemoui_core.Color.transparent(),
+            hemoui_core.Color.rgb(156u8, 168u8, 190u8),
         ),
     )
 
-    let primary_btn = bloodui_core.StyleSheet.insert(
+    let primary_btn = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
-            base: bloodui_core.StateSlot.with_radius(
-                bloodui_core.StateSlot.with_border(
-                    bloodui_core.StateSlot.with_fg(
-                        bloodui_core.StateSlot.with_bg(
-                            bloodui_core.StateSlot.empty(),
-                            bloodui_core.Color.rgb(37u8, 99u8, 235u8),
+        move hemoui_core.StyleRule {
+            base: hemoui_core.StateSlot.with_radius(
+                hemoui_core.StateSlot.with_border(
+                    hemoui_core.StateSlot.with_fg(
+                        hemoui_core.StateSlot.with_bg(
+                            hemoui_core.StateSlot.empty(),
+                            hemoui_core.Color.rgb(37u8, 99u8, 235u8),
                         ),
-                        bloodui_core.Color.white(),
+                        hemoui_core.Color.white(),
                     ),
-                    bloodui_core.Color.rgb(59u8, 130u8, 246u8),
+                    hemoui_core.Color.rgb(59u8, 130u8, 246u8),
                     1.0,
                 ),
                 8.0,
             ),
-            hover: bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.with_fg(
-                    bloodui_core.StateSlot.with_bg(
-                        bloodui_core.StateSlot.empty(),
-                        bloodui_core.Color.rgb(59u8, 130u8, 246u8),
+            hover: hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.with_fg(
+                    hemoui_core.StateSlot.with_bg(
+                        hemoui_core.StateSlot.empty(),
+                        hemoui_core.Color.rgb(59u8, 130u8, 246u8),
                     ),
-                    bloodui_core.Color.rgb(255u8, 255u8, 255u8),
+                    hemoui_core.Color.rgb(255u8, 255u8, 255u8),
                 ),
-                bloodui_core.Color.rgb(147u8, 197u8, 253u8),
+                hemoui_core.Color.rgb(147u8, 197u8, 253u8),
                 2.0,
             ),
-            active: bloodui_core.StateSlot.with_bg(
-                bloodui_core.StateSlot.empty(),
-                bloodui_core.Color.rgb(29u8, 78u8, 216u8),
+            active: hemoui_core.StateSlot.with_bg(
+                hemoui_core.StateSlot.empty(),
+                hemoui_core.Color.rgb(29u8, 78u8, 216u8),
             ),
-            focus_visible: bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.empty(),
-                bloodui_core.Color.rgb(250u8, 204u8, 21u8),
+            focus_visible: hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.empty(),
+                hemoui_core.Color.rgb(250u8, 204u8, 21u8),
                 2.0,
             ),
-            disabled: bloodui_core.StateSlot.with_opacity(bloodui_core.StateSlot.empty(), 0.45),
+            disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
         },
     )
 
-    let secondary_btn = bloodui_core.StyleSheet.insert(
+    let secondary_btn = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
-            base: bloodui_core.StateSlot.with_radius(
-                bloodui_core.StateSlot.with_border(
-                    bloodui_core.StateSlot.with_fg(
-                        bloodui_core.StateSlot.with_bg(
-                            bloodui_core.StateSlot.empty(),
-                            bloodui_core.Color.rgb(30u8, 37u8, 52u8),
+        move hemoui_core.StyleRule {
+            base: hemoui_core.StateSlot.with_radius(
+                hemoui_core.StateSlot.with_border(
+                    hemoui_core.StateSlot.with_fg(
+                        hemoui_core.StateSlot.with_bg(
+                            hemoui_core.StateSlot.empty(),
+                            hemoui_core.Color.rgb(30u8, 37u8, 52u8),
                         ),
-                        bloodui_core.Color.rgb(218u8, 226u8, 240u8),
+                        hemoui_core.Color.rgb(218u8, 226u8, 240u8),
                     ),
-                    bloodui_core.Color.rgb(56u8, 68u8, 92u8),
+                    hemoui_core.Color.rgb(56u8, 68u8, 92u8),
                     1.0,
                 ),
                 8.0,
             ),
-            hover: bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.with_fg(
-                    bloodui_core.StateSlot.with_bg(
-                        bloodui_core.StateSlot.empty(),
-                        bloodui_core.Color.rgb(42u8, 52u8, 74u8),
+            hover: hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.with_fg(
+                    hemoui_core.StateSlot.with_bg(
+                        hemoui_core.StateSlot.empty(),
+                        hemoui_core.Color.rgb(42u8, 52u8, 74u8),
                     ),
-                    bloodui_core.Color.rgb(255u8, 255u8, 255u8),
+                    hemoui_core.Color.rgb(255u8, 255u8, 255u8),
                 ),
-                bloodui_core.Color.rgb(125u8, 165u8, 255u8),
+                hemoui_core.Color.rgb(125u8, 165u8, 255u8),
                 1.5,
             ),
-            active: bloodui_core.StateSlot.with_bg(
-                bloodui_core.StateSlot.empty(),
-                bloodui_core.Color.rgb(24u8, 30u8, 44u8),
+            active: hemoui_core.StateSlot.with_bg(
+                hemoui_core.StateSlot.empty(),
+                hemoui_core.Color.rgb(24u8, 30u8, 44u8),
             ),
-            focus_visible: bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.empty(),
-                bloodui_core.Color.rgb(250u8, 204u8, 21u8),
+            focus_visible: hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.empty(),
+                hemoui_core.Color.rgb(250u8, 204u8, 21u8),
                 2.0,
             ),
-            disabled: bloodui_core.StateSlot.with_opacity(bloodui_core.StateSlot.empty(), 0.45),
+            disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
         },
     )
 
-    let input = bloodui_core.StyleSheet.insert(
+    let input = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
-            base: bloodui_core.StateSlot.with_radius(
-                bloodui_core.StateSlot.with_border(
-                    bloodui_core.StateSlot.with_fg(
-                        bloodui_core.StateSlot.with_bg(
-                            bloodui_core.StateSlot.empty(),
-                            bloodui_core.Color.rgb(15u8, 20u8, 30u8),
+        move hemoui_core.StyleRule {
+            base: hemoui_core.StateSlot.with_radius(
+                hemoui_core.StateSlot.with_border(
+                    hemoui_core.StateSlot.with_fg(
+                        hemoui_core.StateSlot.with_bg(
+                            hemoui_core.StateSlot.empty(),
+                            hemoui_core.Color.rgb(15u8, 20u8, 30u8),
                         ),
-                        bloodui_core.Color.rgb(240u8, 245u8, 255u8),
+                        hemoui_core.Color.rgb(240u8, 245u8, 255u8),
                     ),
-                    bloodui_core.Color.rgb(60u8, 74u8, 100u8),
+                    hemoui_core.Color.rgb(60u8, 74u8, 100u8),
                     1.0,
                 ),
                 8.0,
             ),
-            hover: bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.empty(),
-                bloodui_core.Color.rgb(96u8, 128u8, 185u8),
+            hover: hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.empty(),
+                hemoui_core.Color.rgb(96u8, 128u8, 185u8),
                 1.5,
             ),
-            active: bloodui_core.StateSlot.empty(),
-            focus_visible: bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.empty(),
-                bloodui_core.Color.rgb(96u8, 165u8, 250u8),
+            active: hemoui_core.StateSlot.empty(),
+            focus_visible: hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.empty(),
+                hemoui_core.Color.rgb(96u8, 165u8, 250u8),
                 2.0,
             ),
-            disabled: bloodui_core.StateSlot.with_opacity(bloodui_core.StateSlot.empty(), 0.45),
+            disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
         },
     )
 
-    let scroll_box = bloodui_core.StyleSheet.insert(
+    let scroll_box = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
-            base: bloodui_core.StateSlot.with_radius(
-                bloodui_core.StateSlot.with_border(
-                    bloodui_core.StateSlot.with_bg(
-                        bloodui_core.StateSlot.empty(),
-                        bloodui_core.Color.rgb(17u8, 22u8, 32u8),
+        move hemoui_core.StyleRule {
+            base: hemoui_core.StateSlot.with_radius(
+                hemoui_core.StateSlot.with_border(
+                    hemoui_core.StateSlot.with_bg(
+                        hemoui_core.StateSlot.empty(),
+                        hemoui_core.Color.rgb(17u8, 22u8, 32u8),
                     ),
-                    bloodui_core.Color.rgb(42u8, 52u8, 70u8),
+                    hemoui_core.Color.rgb(42u8, 52u8, 70u8),
                     1.0,
                 ),
                 8.0,
             ),
-            hover: bloodui_core.StateSlot.empty(),
-            active: bloodui_core.StateSlot.empty(),
-            focus_visible: bloodui_core.StateSlot.empty(),
-            disabled: bloodui_core.StateSlot.empty(),
+            hover: hemoui_core.StateSlot.empty(),
+            active: hemoui_core.StateSlot.empty(),
+            focus_visible: hemoui_core.StateSlot.empty(),
+            disabled: hemoui_core.StateSlot.empty(),
         },
     )
 
-    let row_item = bloodui_core.StyleSheet.insert(
+    let row_item = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
-            base: bloodui_core.StateSlot.with_radius(
-                bloodui_core.StateSlot.with_fg(
-                    bloodui_core.StateSlot.with_bg(
-                        bloodui_core.StateSlot.empty(),
-                        bloodui_core.Color.rgb(26u8, 33u8, 48u8),
+        move hemoui_core.StyleRule {
+            base: hemoui_core.StateSlot.with_radius(
+                hemoui_core.StateSlot.with_fg(
+                    hemoui_core.StateSlot.with_bg(
+                        hemoui_core.StateSlot.empty(),
+                        hemoui_core.Color.rgb(26u8, 33u8, 48u8),
                     ),
-                    bloodui_core.Color.rgb(212u8, 222u8, 238u8),
+                    hemoui_core.Color.rgb(212u8, 222u8, 238u8),
                 ),
                 6.0,
             ),
-            hover: bloodui_core.StateSlot.empty(),
-            active: bloodui_core.StateSlot.empty(),
-            focus_visible: bloodui_core.StateSlot.empty(),
-            disabled: bloodui_core.StateSlot.empty(),
+            hover: hemoui_core.StateSlot.empty(),
+            active: hemoui_core.StateSlot.empty(),
+            focus_visible: hemoui_core.StateSlot.empty(),
+            disabled: hemoui_core.StateSlot.empty(),
         },
     )
 
-    let modal_base = bloodui_core.StateSlot.with_shadow(
-        bloodui_core.StateSlot.with_radius(
-            bloodui_core.StateSlot.with_border(
-                bloodui_core.StateSlot.with_fg(
-                    bloodui_core.StateSlot.with_bg(
-                        bloodui_core.StateSlot.empty(),
-                        bloodui_core.Color.rgb(26u8, 32u8, 46u8),
+    let modal_base = hemoui_core.StateSlot.with_shadow(
+        hemoui_core.StateSlot.with_radius(
+            hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.with_fg(
+                    hemoui_core.StateSlot.with_bg(
+                        hemoui_core.StateSlot.empty(),
+                        hemoui_core.Color.rgb(26u8, 32u8, 46u8),
                     ),
-                    bloodui_core.Color.rgb(245u8, 248u8, 255u8),
+                    hemoui_core.Color.rgb(245u8, 248u8, 255u8),
                 ),
-                bloodui_core.Color.rgb(96u8, 165u8, 250u8),
+                hemoui_core.Color.rgb(96u8, 165u8, 250u8),
                 1.5,
             ),
             12.0,
         ),
-        bloodui_core.Color.rgba(0u8, 0u8, 0u8, 140u8),
+        hemoui_core.Color.rgba(0u8, 0u8, 0u8, 140u8),
         20.0,
         10.0,
     )
-    let modal = bloodui_core.StyleSheet.insert(
+    let modal = hemoui_core.StyleSheet.insert(
         mut sheet,
-        move bloodui_core.StyleRule {
+        move hemoui_core.StyleRule {
             base: modal_base,
-            hover: bloodui_core.StateSlot.empty(),
-            active: bloodui_core.StateSlot.empty(),
-            focus_visible: bloodui_core.StateSlot.empty(),
-            disabled: bloodui_core.StateSlot.empty(),
+            hover: hemoui_core.StateSlot.empty(),
+            active: hemoui_core.StateSlot.empty(),
+            focus_visible: hemoui_core.StateSlot.empty(),
+            disabled: hemoui_core.StateSlot.empty(),
         },
     )
 
@@ -282,25 +282,25 @@ priv fn build_styles(mut sheet: bloodui_core.StyleSheet) -> DemoStyles {
 }
 
 pub fn DemoApp.new(width: f32, height: f32, scale: f32) -> DemoApp {
-    let session = bloodui_web.WebSession.new(width, height, scale)
+    let session = hemoui_web.WebSession.new(width, height, scale)
     let styles = build_styles(mut session.runtime.styles)
 
     // Global shortcut 'm' (109) toggles modal when not typing; Ctrl+S overrides text input.
-    bloodui_core.UiRuntime.register_shortcut(
+    hemoui_core.UiRuntime.register_shortcut(
         mut session.runtime,
-        bloodui_core.Shortcut {
+        hemoui_core.Shortcut {
             id: SHORTCUT_TOGGLE_MODAL,
             key: 109u32,
-            mods: bloodui_core.Modifiers.none(),
+            mods: hemoui_core.Modifiers.none(),
             override_text_input: false,
         },
     )
-    bloodui_core.UiRuntime.register_shortcut(
+    hemoui_core.UiRuntime.register_shortcut(
         mut session.runtime,
-        bloodui_core.Shortcut {
+        hemoui_core.Shortcut {
             id: SHORTCUT_SAVE,
             key: 115u32,
-            mods: bloodui_core.Modifiers.ctrl_only(),
+            mods: hemoui_core.Modifiers.ctrl_only(),
             override_text_input: true,
         },
     )
@@ -330,9 +330,9 @@ priv fn trim_preview(text: str) -> str {
 }
 
 /// Steps the unified demo app by one frame and serializes the resulting `FramePacket`.
-pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } fails { bloodui_core.UiError } {
+pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { hemoui_core.TextEngine } fails { hemoui_core.UiError } {
     // 1. Drain non-blocking HTTP deliveries and timer ticks
-    let deliveries = bloodui_web.WebSession.take_http_responses(mut app.session)
+    let deliveries = hemoui_web.WebSession.take_http_responses(mut app.session)
     for i in 0..deliveries.len() {
         app.http_in_flight = false
         let st = deliveries[i].status
@@ -344,10 +344,10 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
         }
     }
 
-    let timers = bloodui_web.WebSession.take_fired_timers(mut app.session)
+    let timers = hemoui_web.WebSession.take_fired_timers(mut app.session)
     app.timer_ticks += timers.len()
 
-    if bloodui_web.WebSession.take_shortcut(mut app.session) is .Some(sc) {
+    if hemoui_web.WebSession.take_shortcut(mut app.session) is .Some(sc) {
         if sc == SHORTCUT_TOGGLE_MODAL {
             app.modal_open = !app.modal_open
         } else if sc == SHORTCUT_SAVE {
@@ -369,52 +369,52 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
     let want_fetch = false
     let want_timer = false
 
-    let out_len = bloodui_web.WebSession.step(mut app.session) { mut s =>
+    let out_len = hemoui_web.WebSession.step(mut app.session) { mut s =>
         let state_changed = false
         let vw = s.viewport.w
         let vh = s.viewport.h
-        let content_w = bloodui_core.max_f32(320.0, vw - 48.0)
+        let content_w = hemoui_core.max_f32(320.0, vw - 48.0)
 
-        let _ = bloodui_core.UiRuntime.begin_frame(mut s.runtime, s.window, s.viewport)
+        let _ = hemoui_core.UiRuntime.begin_frame(mut s.runtime, s.window, s.viewport)
 
-        let root_spec = bloodui_core.LayoutSpec.with_gap(
-            bloodui_core.LayoutSpec.with_pad(
-                bloodui_core.LayoutSpec.fixed(vw, vh),
-                bloodui_core.Edges.all(24.0),
+        let root_spec = hemoui_core.LayoutSpec.with_gap(
+            hemoui_core.LayoutSpec.with_pad(
+                hemoui_core.LayoutSpec.fixed(vw, vh),
+                hemoui_core.Edges.all(24.0),
             ),
             16.0,
         )
-        let _ = bloodui_core.UiRuntime.column(mut s.runtime, 1u64, styles.canvas_bg, root_spec) { mut rt =>
-            let _ = bloodui_core.UiRuntime.label(
+        let _ = hemoui_core.UiRuntime.column(mut s.runtime, 1u64, styles.canvas_bg, root_spec) { mut rt =>
+            let _ = hemoui_core.UiRuntime.label(
                 mut rt,
                 10u64,
-                "bloodui WebAssembly Host",
+                "hemoui WebAssembly Host",
                 styles.title,
-                bloodui_core.LayoutSpec.fixed(content_w, 26.0),
+                hemoui_core.LayoutSpec.fixed(content_w, 26.0),
             )
-            let _ = bloodui_core.UiRuntime.label(
+            let _ = hemoui_core.UiRuntime.label(
                 mut rt,
                 11u64,
                 "Count: $left_clicks  Right: $right_clicks  Middle: $middle_clicks  Saves: $save_count  Timers: $timer_ticks",
                 styles.muted_label,
-                bloodui_core.LayoutSpec.fixed(content_w, 22.0),
+                hemoui_core.LayoutSpec.fixed(content_w, 22.0),
             )
 
             // Action row (left/right/middle click, async fetch, async timer, modal, disabled)
-            let row_spec = bloodui_core.LayoutSpec.with_gap(
-                bloodui_core.LayoutSpec.fixed(content_w, 40.0),
+            let row_spec = hemoui_core.LayoutSpec.with_gap(
+                hemoui_core.LayoutSpec.fixed(content_w, 40.0),
                 10.0,
             )
-            let _ = bloodui_core.UiRuntime.row(mut rt, 20u64, bloodui_core.StyleId.default_id(), row_spec) { mut r =>
-                let btn_pad = bloodui_core.Edges.xy(14.0, 8.0)
-                let b_count = bloodui_core.UiRuntime.button(
+            let _ = hemoui_core.UiRuntime.row(mut rt, 20u64, hemoui_core.StyleId.default_id(), row_spec) { mut r =>
+                let btn_pad = hemoui_core.Edges.xy(14.0, 8.0)
+                let b_count = hemoui_core.UiRuntime.button(
                     mut r,
                     21u64,
                     "Count (+1 / R-1)",
                     styles.primary_btn,
-                    bloodui_core.LayoutSpec {
-                        align: bloodui_core.ALIGN_CENTER,
-                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(148.0, 38.0), btn_pad)
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(148.0, 38.0), btn_pad)
                     },
                     false,
                 )
@@ -434,14 +434,14 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
                 }
 
                 let fetch_label = if http_in_flight { "Fetching..." } else { "Fetch API" }
-                let b_fetch = bloodui_core.UiRuntime.button(
+                let b_fetch = hemoui_core.UiRuntime.button(
                     mut r,
                     22u64,
                     fetch_label,
                     styles.secondary_btn,
-                    bloodui_core.LayoutSpec {
-                        align: bloodui_core.ALIGN_CENTER,
-                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(118.0, 38.0), btn_pad)
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(118.0, 38.0), btn_pad)
                     },
                     http_in_flight,
                 )
@@ -452,14 +452,14 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
                     state_changed = true
                 }
 
-                let b_timer = bloodui_core.UiRuntime.button(
+                let b_timer = hemoui_core.UiRuntime.button(
                     mut r,
                     23u64,
                     "Timer 250ms",
                     styles.secondary_btn,
-                    bloodui_core.LayoutSpec {
-                        align: bloodui_core.ALIGN_CENTER,
-                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(126.0, 38.0), btn_pad)
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(126.0, 38.0), btn_pad)
                     },
                     false,
                 )
@@ -467,14 +467,14 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
                     want_timer = true
                 }
 
-                let b_modal = bloodui_core.UiRuntime.button(
+                let b_modal = hemoui_core.UiRuntime.button(
                     mut r,
                     24u64,
                     "Open Dialog",
                     styles.secondary_btn,
-                    bloodui_core.LayoutSpec {
-                        align: bloodui_core.ALIGN_CENTER,
-                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(124.0, 38.0), btn_pad)
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(124.0, 38.0), btn_pad)
                     },
                     false,
                 )
@@ -483,42 +483,42 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
                     state_changed = true
                 }
 
-                let _ = bloodui_core.UiRuntime.button(
+                let _ = hemoui_core.UiRuntime.button(
                     mut r,
                     25u64,
                     "Disabled",
                     styles.secondary_btn,
-                    bloodui_core.LayoutSpec {
-                        align: bloodui_core.ALIGN_CENTER,
-                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(96.0, 38.0), btn_pad)
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(96.0, 38.0), btn_pad)
                     },
                     true,
                 )
             }?
 
             // Text input card (focus-first keyboard + IME + Ctrl+S override)
-            let input_card_spec = bloodui_core.LayoutSpec.with_gap(
-                bloodui_core.LayoutSpec.with_pad(
-                    bloodui_core.LayoutSpec.fixed(content_w, 108.0),
-                    bloodui_core.Edges.all(14.0),
+            let input_card_spec = hemoui_core.LayoutSpec.with_gap(
+                hemoui_core.LayoutSpec.with_pad(
+                    hemoui_core.LayoutSpec.fixed(content_w, 108.0),
+                    hemoui_core.Edges.all(14.0),
                 ),
                 8.0,
             )
-            let _ = bloodui_core.UiRuntime.column(mut rt, 30u64, styles.card, input_card_spec) { mut c =>
-                let inner_w = bloodui_core.max_f32(240.0, content_w - 28.0)
-                let inp = bloodui_core.UiRuntime.text_input(
+            let _ = hemoui_core.UiRuntime.column(mut rt, 30u64, styles.card, input_card_spec) { mut c =>
+                let inner_w = hemoui_core.max_f32(240.0, content_w - 28.0)
+                let inp = hemoui_core.UiRuntime.text_input(
                     mut c,
                     31u64,
                     "Type text or IME (Enter submits, Ctrl+S saves)",
                     styles.input,
-                    bloodui_core.LayoutSpec.with_pad(
-                        bloodui_core.LayoutSpec.fixed(inner_w, 38.0),
-                        bloodui_core.Edges.xy(12.0, 8.0),
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(inner_w, 38.0),
+                        hemoui_core.Edges.xy(12.0, 8.0),
                     ),
                     false,
                 )
                 if inp.submitted {
-                    submitted_note = bloodui_core.UiRuntime.text_value_of(c, inp.id)
+                    submitted_note = hemoui_core.UiRuntime.text_value_of(c, inp.id)
                     state_changed = true
                 }
                 let note_line = if submitted_note.is_empty() {
@@ -526,84 +526,84 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
                 } else {
                     "Submitted: $submitted_note  |  $http_status_line"
                 }
-                let _ = bloodui_core.UiRuntime.label(
+                let _ = hemoui_core.UiRuntime.label(
                     mut c,
                     32u64,
                     note_line,
                     styles.muted_label,
-                    bloodui_core.LayoutSpec.fixed(inner_w, 24.0),
+                    hemoui_core.LayoutSpec.fixed(inner_w, 24.0),
                 )
             }?
 
             // 2D ScrollView proving clipped paint + wheel deltaX/deltaY
-            let scroll_h = bloodui_core.max_f32(140.0, vh - 296.0)
-            let sv_spec = bloodui_core.LayoutSpec.with_gap(
-                bloodui_core.LayoutSpec.with_pad(
-                    bloodui_core.LayoutSpec.fixed(content_w, scroll_h),
-                    bloodui_core.Edges.all(12.0),
+            let scroll_h = hemoui_core.max_f32(140.0, vh - 296.0)
+            let sv_spec = hemoui_core.LayoutSpec.with_gap(
+                hemoui_core.LayoutSpec.with_pad(
+                    hemoui_core.LayoutSpec.fixed(content_w, scroll_h),
+                    hemoui_core.Edges.all(12.0),
                 ),
                 8.0,
             )
-            let _ = bloodui_core.UiRuntime.scroll_view(mut rt, 40u64, styles.scroll_box, sv_spec) { mut sv =>
-                let row_w = bloodui_core.max_f32(content_w + 180.0, 760.0)
+            let _ = hemoui_core.UiRuntime.scroll_view(mut rt, 40u64, styles.scroll_box, sv_spec) { mut sv =>
+                let row_w = hemoui_core.max_f32(content_w + 180.0, 760.0)
                 for idx in 1u64..=10u64 {
-                    let _ = bloodui_core.UiRuntime.label(
+                    let _ = hemoui_core.UiRuntime.label(
                         mut sv,
                         100u64 + idx,
                         "Retained row $idx — wheel vertical/horizontal scroll inside clipped ScrollView",
                         styles.row_item,
-                        bloodui_core.LayoutSpec.with_pad(
-                            bloodui_core.LayoutSpec.fixed(row_w, 34.0),
-                            bloodui_core.Edges.xy(12.0, 6.0),
+                        hemoui_core.LayoutSpec.with_pad(
+                            hemoui_core.LayoutSpec.fixed(row_w, 34.0),
+                            hemoui_core.Edges.xy(12.0, 6.0),
                         ),
                     )
                 }
             }?
 
             if modal_open {
-                let modal_spec = bloodui_core.LayoutSpec {
-                    align: bloodui_core.ALIGN_CENTER,
-                    ..bloodui_core.LayoutSpec.with_pad(
-                        bloodui_core.LayoutSpec.fixed(430.0, 168.0),
-                        bloodui_core.Edges.all(20.0),
+                let modal_spec = hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(430.0, 168.0),
+                        hemoui_core.Edges.all(20.0),
                     )
                 }
-                let ov = bloodui_core.UiRuntime.overlay(
+                let ov = hemoui_core.UiRuntime.overlay(
                     mut rt,
                     50u64,
-                    bloodui_core.OverlayOptions.modal(100),
+                    hemoui_core.OverlayOptions.modal(100),
                     styles.modal,
                     modal_spec,
                 ) { mut o =>
-                    let col_spec = bloodui_core.LayoutSpec.with_gap(
-                        bloodui_core.LayoutSpec.fixed(390.0, 128.0),
+                    let col_spec = hemoui_core.LayoutSpec.with_gap(
+                        hemoui_core.LayoutSpec.fixed(390.0, 128.0),
                         12.0,
                     )
-                    let _ = bloodui_core.UiRuntime.column(mut o, 54u64, bloodui_core.StyleId.default_id(), col_spec) { mut mc =>
-                        let _ = bloodui_core.UiRuntime.label(
+                    let _ = hemoui_core.UiRuntime.column(mut o, 54u64, hemoui_core.StyleId.default_id(), col_spec) { mut mc =>
+                        let _ = hemoui_core.UiRuntime.label(
                             mut mc,
                             51u64,
                             "Modal Dialog (Escape or click outside)",
                             styles.title,
-                            bloodui_core.LayoutSpec.fixed(390.0, 24.0),
+                            hemoui_core.LayoutSpec.fixed(390.0, 24.0),
                         )
-                        let _ = bloodui_core.UiRuntime.label(
+                        let _ = hemoui_core.UiRuntime.label(
                             mut mc,
                             52u64,
                             "Mirrored into DOM as role=dialog aria-modal=true",
                             styles.muted_label,
-                            bloodui_core.LayoutSpec.fixed(390.0, 22.0),
+                            hemoui_core.LayoutSpec.fixed(390.0, 22.0),
                         )
-                        let close_btn = bloodui_core.UiRuntime.button(
+                        let close_btn = hemoui_core.UiRuntime.button(
                             mut mc,
                             53u64,
                             "Close Dialog",
                             styles.primary_btn,
-                            bloodui_core.LayoutSpec {
-                                align: bloodui_core.ALIGN_CENTER,
-                                ..bloodui_core.LayoutSpec.with_pad(
-                                    bloodui_core.LayoutSpec.fixed(132.0, 36.0),
-                                    bloodui_core.Edges.xy(12.0, 6.0),
+                            hemoui_core.LayoutSpec {
+                                align: hemoui_core.ALIGN_CENTER,
+                                ..hemoui_core.LayoutSpec.with_pad(
+                                    hemoui_core.LayoutSpec.fixed(132.0, 36.0),
+                                    hemoui_core.Edges.xy(12.0, 6.0),
                                 )
                             },
                             false,
@@ -621,15 +621,15 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } f
             }
         }?
 
-        bloodui_core.UiRuntime.end_frame(mut s.runtime)?
+        hemoui_core.UiRuntime.end_frame(mut s.runtime)?
 
         if want_fetch {
             want_fetch = false
-            let _ = bloodui_web.WebSession.fetch(mut s, "GET", "/api/status")
+            let _ = hemoui_web.WebSession.fetch(mut s, "GET", "/api/status")
         }
         if want_timer {
             want_timer = false
-            let _ = bloodui_web.WebSession.schedule_timer(mut s, 250u64)
+            let _ = hemoui_web.WebSession.schedule_timer(mut s, 250u64)
         }
         state_changed
     }?

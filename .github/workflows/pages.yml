@@ -1,0 +1,106 @@
+name: Deploy Live WebAssembly Demo
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build wasm32 demo bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve Blood toolchain version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          v=$(python3 -c 'import re; t=re.sub(r"//.*","",open("workspace.blood",encoding="utf-8").read()); m=re.findall(r"\btoolchain\s*:\s*\"([^\"]+)\"",t); print(m[0])')
+          if [[ ! "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Invalid Blood toolchain version '$v'"
+            exit 1
+          fi
+          printf 'version=%s\n' "$v" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Blood toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/blood-v${{ steps.ver.outputs.version }}
+          key: blood-toolchain-${{ runner.os }}-${{ runner.arch }}-v${{ steps.ver.outputs.version }}
+
+      - name: Install verified Blood toolchain
+        shell: bash
+        env:
+          VER: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          dir="$HOME/.local/blood-v$VER"
+          if [ ! -x "$dir/blood" ]; then
+            archive="blood-$VER-linux-x86_64.tar.gz"
+            base="https://github.com/anomalyco/blood/releases/download/v$VER"
+            tmp=$(mktemp -d)
+            trap 'rm -rf "$tmp"' EXIT
+            curl -fsSL "$base/$archive" -o "$tmp/$archive"
+            curl -fsSL "$base/SHA256SUMS.txt" -o "$tmp/SHA256SUMS.txt"
+            (cd "$tmp" && grep "  $archive\$" SHA256SUMS.txt > archive.sha256 && sha256sum -c archive.sha256)
+            mkdir -p "$HOME/.local" "$tmp/install"
+            tar -xzf "$tmp/$archive" -C "$tmp/install"
+            mv "$tmp/install" "$dir"
+          fi
+          echo "$dir" >> "$GITHUB_PATH"
+          "$dir/blood" --version
+
+      - name: Build wasm32 demo and stage GitHub Pages site
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p _site/dist _site/web _site/api
+          blood build web_demo --release --target wasm32-unknown-unknown --emit cdylib -o _site/dist/web_demo.wasm
+          ls -lh _site/dist/web_demo.wasm
+          cp packages/hemoui_web/web/*.js _site/web/
+          cp examples/web_demo/api/status.json _site/api/status.json
+          python3 - <<'PY'
+          from pathlib import Path
+          html = Path("examples/web_demo/index.html").read_text(encoding="utf-8")
+          old = '../../packages/hemoui_web/web/index.js'
+          new = './web/index.js'
+          assert old in html, "Expected module import path in examples/web_demo/index.html"
+          Path("_site/index.html").write_text(html.replace(old, new), encoding="utf-8")
+          PY
+          touch _site/.nojekyll
+
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

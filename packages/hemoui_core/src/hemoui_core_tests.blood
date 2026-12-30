@@ -1,4 +1,4 @@
-namespace bloodui_core
+namespace hemoui_core
 
 priv fn build_steady_frame(
     mut rt: UiRuntime,

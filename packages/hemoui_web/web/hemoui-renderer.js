@@ -1,4 +1,4 @@
-// Zero-dependency Canvas2D and WebGPU renderers for BloodUI FramePackets.
+// Zero-dependency Canvas2D and WebGPU renderers for HemoUI FramePackets.
 // WebGPU uses an analytic SDF rounded-rect/border/shadow WGSL pipeline paired with
 // a transparent Canvas2D text overlay (zero font-atlas bloat in .wasm) and falls back
 // automatically to Canvas2DRenderer when WebGPU is unavailable or device.lost fires.
@@ -12,7 +12,7 @@ import {
   OP_PUSH_CLIP,
   OP_SHADOW_RECT,
   OP_STROKE_RECT,
-} from "./bloodui-wire.js";
+} from "./hemoui-wire.js";
 
 const DEFAULT_FONT_FAMILY =
   'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';

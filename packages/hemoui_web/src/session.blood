@@ -1,4 +1,4 @@
-namespace bloodui_web
+namespace hemoui_web
 
 /// Delivered asynchronous HTTP response posted back by the JS `fetch` bridge.
 pub struct HttpDelivery {
@@ -7,14 +7,14 @@ pub struct HttpDelivery {
     pub body: Vec<u8>
 }
 
-/// Unified single-threaded WebAssembly host session wrapping `bloodui_core.UiRuntime`.
+/// Unified single-threaded WebAssembly host session wrapping `hemoui_core.UiRuntime`.
 /// Apps write against `UiRuntime` identically to Desktop; `WebSession` decodes inbound
 /// `EventBatch` bytes, delivers non-blocking `HttpResponse` / `TimerFired` events without
 /// blocking `PoolTasks`, runs layout & paint, and serializes `FramePacket` bytes for JS.
 pub struct WebSession {
-    pub runtime: bloodui_core.UiRuntime
-    pub window: bloodui_core.WindowId
-    pub viewport: bloodui_core.Size
+    pub runtime: hemoui_core.UiRuntime
+    pub window: hemoui_core.WindowId
+    pub viewport: hemoui_core.Size
     pub scale: f32
     pub next_req_id: u64
     pub next_timer_id: u64
@@ -24,8 +24,8 @@ pub struct WebSession {
     pub frame_out: std.bytes.Bytes
     pub needs_full_a11y_sync: bool
     pub needs_redraw: bool
-    priv decode_scratch: Vec<bloodui_core.HostEvent>
-    priv dedup_cmds: Vec<bloodui_core.HostCmd>
+    priv decode_scratch: Vec<hemoui_core.HostEvent>
+    priv dedup_cmds: Vec<hemoui_core.HostCmd>
     priv last_cursor: u8
     priv has_last_cursor: bool
 }
@@ -37,9 +37,9 @@ priv fn sanitize_dim(v: f32, fallback: f32) -> f32 {
 
 pub fn WebSession.new(width: f32, height: f32, scale: f32) -> WebSession {
     WebSession {
-        runtime: bloodui_core.UiRuntime.with_capacity(128),
-        window: bloodui_core.WindowId.primary(),
-        viewport: bloodui_core.Size {
+        runtime: hemoui_core.UiRuntime.with_capacity(128),
+        window: hemoui_core.WindowId.primary(),
+        viewport: hemoui_core.Size {
             w: sanitize_dim(width, 800.0),
             h: sanitize_dim(height, 600.0),
         },
@@ -52,8 +52,8 @@ pub fn WebSession.new(width: f32, height: f32, scale: f32) -> WebSession {
         frame_out: std.bytes.Bytes.with_capacity(4096),
         needs_full_a11y_sync: true,
         needs_redraw: true,
-        decode_scratch: Vec.with_capacity<bloodui_core.HostEvent>(16),
-        dedup_cmds: Vec.with_capacity<bloodui_core.HostCmd>(16),
+        decode_scratch: Vec.with_capacity<hemoui_core.HostEvent>(16),
+        dedup_cmds: Vec.with_capacity<hemoui_core.HostCmd>(16),
         last_cursor: CURSOR_DEFAULT,
         has_last_cursor: false,
     }
@@ -63,7 +63,7 @@ pub fn WebSession.new(width: f32, height: f32, scale: f32) -> WebSession {
 pub fn WebSession.fetch(mut s: WebSession, method: str, url: str) -> u64 {
     let id = s.next_req_id
     s.next_req_id += 1
-    bloodui_core.UiRuntime.request_http(mut s.runtime, id, method, url)
+    hemoui_core.UiRuntime.request_http(mut s.runtime, id, method, url)
     id
 }
 
@@ -71,13 +71,13 @@ pub fn WebSession.fetch(mut s: WebSession, method: str, url: str) -> u64 {
 pub fn WebSession.schedule_timer(mut s: WebSession, delay_ms: u64) -> u64 {
     let id = s.next_timer_id
     s.next_timer_id += 1
-    bloodui_core.UiRuntime.set_timer(mut s.runtime, id, delay_ms)
+    hemoui_core.UiRuntime.set_timer(mut s.runtime, id, delay_ms)
     id
 }
 
 /// Copies `text` to the host clipboard via `HostCmd.SetClipboard`.
 pub fn WebSession.copy_to_clipboard(mut s: WebSession, text: str) {
-    s.runtime.pending_cmds.push(bloodui_core.HostCmd.SetClipboard { text: text.clone() })
+    s.runtime.pending_cmds.push(hemoui_core.HostCmd.SetClipboard { text: text.clone() })
 }
 
 /// Takes any pending non-blocking HTTP responses received since the previous step.
@@ -124,9 +124,9 @@ pub fn WebSession.push_event_bytes(mut s: WebSession, data: [u8]) -> u64 fails {
                     s.viewport = size
                     s.scale = scale
                 }
-                let _ = bloodui_core.UiRuntime.dispatch_event(
+                let _ = hemoui_core.UiRuntime.dispatch_event(
                     mut s.runtime,
-                    bloodui_core.HostEvent.WindowResized { window: window, size: size, scale: scale },
+                    hemoui_core.HostEvent.WindowResized { window: window, size: size, scale: scale },
                 )
             },
             .HttpResponse { req_id, status, body } => {
@@ -136,7 +136,7 @@ pub fn WebSession.push_event_bytes(mut s: WebSession, data: [u8]) -> u64 fails {
                 s.timer_inbox.push(timer_id)
             },
             other => {
-                let outcome = bloodui_core.UiRuntime.dispatch_event(mut s.runtime, other)
+                let outcome = hemoui_core.UiRuntime.dispatch_event(mut s.runtime, other)
                 if outcome.fired_shortcut is .Some(sc) {
                     s.last_fired_shortcut = .Some(sc)
                 }
@@ -165,7 +165,7 @@ priv fn filter_redundant_cmds(mut s: WebSession) {
                 if !s.has_last_cursor || s.last_cursor != tag {
                     s.last_cursor = tag
                     s.has_last_cursor = true
-                    filtered.push(bloodui_core.HostCmd.SetCursor { window: window, cursor: cursor })
+                    filtered.push(hemoui_core.HostCmd.SetCursor { window: window, cursor: cursor })
                 }
             },
             other => {
@@ -186,10 +186,10 @@ pub fn WebSession.step(
     mut s: WebSession,
     render_fn: (mut WebSession) -> bool from { render_fn } fails E,
 ) -> u32 fails E {
-    let prev_a11y_focus = bloodui_core.UiRuntime.a11y_focus_baseline(s.runtime)
+    let prev_a11y_focus = hemoui_core.UiRuntime.a11y_focus_baseline(s.runtime)
     let mutated = render_fn(mut s)?
     if mutated {
-        bloodui_core.UiRuntime.rewind_a11y_to_prev(mut s.runtime, prev_a11y_focus)
+        hemoui_core.UiRuntime.rewind_a11y_to_prev(mut s.runtime, prev_a11y_focus)
         let _ = render_fn(mut s)?
     }
 

@@ -1,4 +1,4 @@
-namespace bloodui_core
+namespace hemoui_core
 
 /// Recoverable core UI errors.
 @derive(Copy, Eq)
