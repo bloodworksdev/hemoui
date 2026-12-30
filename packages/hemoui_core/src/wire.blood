@@ -83,7 +83,15 @@ pub enum RenderOp {
     StrokeRect { rect: Rect, color: Color, width: f32, radius: f32 }
     PushClip { rect: Rect }
     PopClip
-    DrawText { rect: Rect, text_index: u32, color: Color, align: u8 }
+    DrawText {
+        rect: Rect,
+        text_index: u32,
+        color: Color,
+        align: u8,
+        font_size: f32,
+        font_weight: u16,
+        mono: bool,
+    }
 }
 
 /// Flat per-window render output reused across frames via `.clear()` (zero steady-state allocs).

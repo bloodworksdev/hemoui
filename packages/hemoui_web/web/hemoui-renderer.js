@@ -16,6 +16,8 @@ import {
 
 const DEFAULT_FONT_FAMILY =
   'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const DEFAULT_MONO_FAMILY =
+  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace';
 const DEFAULT_FONT_SIZE = 14;
 
 function rgbaCss(c) {
@@ -41,18 +43,22 @@ function roundedRectPath(ctx, x, y, w, h, radius) {
   ctx.closePath();
 }
 
-function drawTextOp(ctx, op, renderStrings, fontFamily, fontSize) {
+function drawTextOp(ctx, op, renderStrings, fontFamily, fallbackFontSize) {
   const text = renderStrings[op.textIndex] ?? "";
   if (!text) return;
   const { x, y, w, h } = op.rect;
   if (w <= 0 || h <= 0) return;
+
+  const size = Number.isFinite(op.fontSize) && op.fontSize > 0 ? op.fontSize : fallbackFontSize;
+  const weight = Number.isFinite(op.fontWeight) && op.fontWeight >= 100 ? op.fontWeight : 500;
+  const family = op.mono ? DEFAULT_MONO_FAMILY : fontFamily;
 
   ctx.save();
   ctx.beginPath();
   ctx.rect(x, y, w, h);
   ctx.clip();
 
-  ctx.font = `500 ${fontSize}px ${fontFamily}`;
+  ctx.font = `${weight} ${size}px ${family}`;
   ctx.fillStyle = rgbaCss(op.color);
   ctx.textBaseline = "middle";
 

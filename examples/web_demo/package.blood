@@ -1,6 +1,6 @@
 Package {
     name: "web_demo"
-    version: "0.1.0"
+    version: "0.2.0"
     caps: []
     deps: [
         Dep { name: "hemoui_core", caps: [] }

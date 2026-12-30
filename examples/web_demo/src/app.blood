@@ -3,287 +3,518 @@ namespace web_demo
 pub const SHORTCUT_TOGGLE_MODAL: u32 = 1u32
 pub const SHORTCUT_SAVE: u32 = 2u32
 
-@derive(Copy)
+pub const TAB_WORKBENCH: u8 = 0u8
+pub const TAB_TOKENS: u8 = 1u8
+
 pub struct DemoStyles {
     pub canvas_bg: hemoui_core.StyleId
-    pub card: hemoui_core.StyleId
-    pub title: hemoui_core.StyleId
+    pub surface: hemoui_core.StyleId
+    pub sub_surface: hemoui_core.StyleId
+    pub tab_track: hemoui_core.StyleId
+    pub tab_active: hemoui_core.StyleId
+    pub tab_idle: hemoui_core.StyleId
+    pub heading: hemoui_core.StyleId
+    pub section_title: hemoui_core.StyleId
+    pub body_text: hemoui_core.StyleId
     pub muted_label: hemoui_core.StyleId
+    pub mono_value: hemoui_core.StyleId
+    pub mono_muted: hemoui_core.StyleId
     pub primary_btn: hemoui_core.StyleId
     pub secondary_btn: hemoui_core.StyleId
     pub input: hemoui_core.StyleId
     pub scroll_box: hemoui_core.StyleId
     pub row_item: hemoui_core.StyleId
+    pub row_selected: hemoui_core.StyleId
+    pub progress_track: hemoui_core.StyleId
+    pub progress_fill: hemoui_core.StyleId
+    pub switch_on: hemoui_core.StyleId
+    pub switch_off: hemoui_core.StyleId
+    pub divider: hemoui_core.StyleId
+    pub swatch_accent: hemoui_core.StyleId
+    pub swatch_surface: hemoui_core.StyleId
+    pub swatch_elevated: hemoui_core.StyleId
+    pub swatch_focus: hemoui_core.StyleId
     pub modal: hemoui_core.StyleId
 }
 
-/// Unified application state shared cleanly across Desktop, VM tests, and Web/WASM.
-pub struct DemoApp {
-    pub session: hemoui_web.WebSession
-    pub styles: DemoStyles
+pub struct DemoState {
+    pub dark_mode: bool
+    pub active_tab: u8
     pub left_clicks: i64
     pub right_clicks: u64
     pub middle_clicks: u64
     pub modal_open: bool
     pub save_count: u64
     pub timer_ticks: u64
+    pub selected_row: u64
+    pub compact_rows: bool
+    pub dense_gap: bool
     pub http_in_flight: bool
     pub http_status_line: str
     pub submitted_note: str
+    pub want_fetch: bool
+    pub want_timer: bool
+    pub theme_dirty: bool
 }
 
-priv fn build_styles(mut sheet: hemoui_core.StyleSheet) -> DemoStyles {
-    let canvas_bg = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule.plain(
-            hemoui_core.Color.rgb(13u8, 16u8, 23u8),
-            hemoui_core.Color.rgb(236u8, 240u8, 248u8),
-        ),
-    )
+/// Unified application state shared cleanly across Desktop, VM tests, and Web/WASM.
+pub struct DemoApp {
+    pub session: hemoui_web.WebSession
+    pub styles: DemoStyles
+    pub state: DemoState
+}
 
-    let card_base = hemoui_core.StateSlot.with_radius(
+priv struct ThemePalette {
+    bg: hemoui_core.Color
+    surface: hemoui_core.Color
+    surface_border: hemoui_core.Color
+    sub_surface: hemoui_core.Color
+    text: hemoui_core.Color
+    text_body: hemoui_core.Color
+    text_muted: hemoui_core.Color
+    accent: hemoui_core.Color
+    accent_hover: hemoui_core.Color
+    accent_active: hemoui_core.Color
+    accent_border_hover: hemoui_core.Color
+    accent_shadow: hemoui_core.Color
+    sec_bg: hemoui_core.Color
+    sec_hover: hemoui_core.Color
+    sec_active: hemoui_core.Color
+    sec_border: hemoui_core.Color
+    sec_border_hover: hemoui_core.Color
+    tab_active_bg: hemoui_core.Color
+    tab_active_border: hemoui_core.Color
+    input_bg: hemoui_core.Color
+    input_border: hemoui_core.Color
+    input_hover: hemoui_core.Color
+    scroll_bg: hemoui_core.Color
+    row_bg: hemoui_core.Color
+    row_hover: hemoui_core.Color
+    row_sel_bg: hemoui_core.Color
+    row_sel_border: hemoui_core.Color
+    row_sel_fg: hemoui_core.Color
+    track_bg: hemoui_core.Color
+    switch_off_bg: hemoui_core.Color
+    focus_ring: hemoui_core.Color
+    modal_bg: hemoui_core.Color
+    modal_border: hemoui_core.Color
+    modal_shadow: hemoui_core.Color
+}
+
+priv fn palette_for(dark: bool) -> ThemePalette {
+    if dark {
+        return ThemePalette {
+            bg: hemoui_core.Color.rgb(11u8, 13u8, 18u8),
+            surface: hemoui_core.Color.rgb(18u8, 22u8, 32u8),
+            surface_border: hemoui_core.Color.rgb(31u8, 39u8, 56u8),
+            sub_surface: hemoui_core.Color.rgb(24u8, 30u8, 44u8),
+            text: hemoui_core.Color.rgb(244u8, 246u8, 250u8),
+            text_body: hemoui_core.Color.rgb(210u8, 219u8, 234u8),
+            text_muted: hemoui_core.Color.rgb(148u8, 163u8, 184u8),
+            accent: hemoui_core.Color.rgb(225u8, 29u8, 72u8),
+            accent_hover: hemoui_core.Color.rgb(244u8, 63u8, 94u8),
+            accent_active: hemoui_core.Color.rgb(190u8, 18u8, 60u8),
+            accent_border_hover: hemoui_core.Color.rgb(253u8, 164u8, 175u8),
+            accent_shadow: hemoui_core.Color.rgba(0u8, 0u8, 0u8, 92u8),
+            sec_bg: hemoui_core.Color.rgb(26u8, 32u8, 48u8),
+            sec_hover: hemoui_core.Color.rgb(35u8, 44u8, 66u8),
+            sec_active: hemoui_core.Color.rgb(20u8, 26u8, 40u8),
+            sec_border: hemoui_core.Color.rgb(44u8, 54u8, 77u8),
+            sec_border_hover: hemoui_core.Color.rgb(86u8, 102u8, 138u8),
+            tab_active_bg: hemoui_core.Color.rgb(34u8, 42u8, 62u8),
+            tab_active_border: hemoui_core.Color.rgb(58u8, 72u8, 102u8),
+            input_bg: hemoui_core.Color.rgb(14u8, 18u8, 27u8),
+            input_border: hemoui_core.Color.rgb(42u8, 52u8, 74u8),
+            input_hover: hemoui_core.Color.rgb(74u8, 90u8, 126u8),
+            scroll_bg: hemoui_core.Color.rgb(14u8, 18u8, 26u8),
+            row_bg: hemoui_core.Color.rgb(23u8, 28u8, 41u8),
+            row_hover: hemoui_core.Color.rgb(31u8, 38u8, 56u8),
+            row_sel_bg: hemoui_core.Color.rgb(48u8, 20u8, 32u8),
+            row_sel_border: hemoui_core.Color.rgb(190u8, 18u8, 60u8),
+            row_sel_fg: hemoui_core.Color.rgb(255u8, 241u8, 242u8),
+            track_bg: hemoui_core.Color.rgb(28u8, 35u8, 52u8),
+            switch_off_bg: hemoui_core.Color.rgb(43u8, 53u8, 75u8),
+            focus_ring: hemoui_core.Color.rgb(251u8, 191u8, 36u8),
+            modal_bg: hemoui_core.Color.rgb(20u8, 25u8, 37u8),
+            modal_border: hemoui_core.Color.rgb(54u8, 68u8, 96u8),
+            modal_shadow: hemoui_core.Color.rgba(0u8, 0u8, 0u8, 185u8),
+        }
+    }
+
+    ThemePalette {
+        bg: hemoui_core.Color.rgb(246u8, 247u8, 250u8),
+        surface: hemoui_core.Color.rgb(255u8, 255u8, 255u8),
+        surface_border: hemoui_core.Color.rgb(223u8, 229u8, 239u8),
+        sub_surface: hemoui_core.Color.rgb(239u8, 242u8, 248u8),
+        text: hemoui_core.Color.rgb(15u8, 23u8, 42u8),
+        text_body: hemoui_core.Color.rgb(30u8, 41u8, 59u8),
+        text_muted: hemoui_core.Color.rgb(71u8, 85u8, 105u8),
+        accent: hemoui_core.Color.rgb(217u8, 27u8, 69u8),
+        accent_hover: hemoui_core.Color.rgb(225u8, 29u8, 72u8),
+        accent_active: hemoui_core.Color.rgb(185u8, 28u8, 60u8),
+        accent_border_hover: hemoui_core.Color.rgb(251u8, 113u8, 133u8),
+        accent_shadow: hemoui_core.Color.rgba(15u8, 23u8, 42u8, 40u8),
+        sec_bg: hemoui_core.Color.rgb(255u8, 255u8, 255u8),
+        sec_hover: hemoui_core.Color.rgb(241u8, 245u8, 249u8),
+        sec_active: hemoui_core.Color.rgb(226u8, 232u8, 240u8),
+        sec_border: hemoui_core.Color.rgb(209u8, 219u8, 232u8),
+        sec_border_hover: hemoui_core.Color.rgb(148u8, 163u8, 184u8),
+        tab_active_bg: hemoui_core.Color.rgb(255u8, 255u8, 255u8),
+        tab_active_border: hemoui_core.Color.rgb(203u8, 213u8, 225u8),
+        input_bg: hemoui_core.Color.rgb(255u8, 255u8, 255u8),
+        input_border: hemoui_core.Color.rgb(203u8, 213u8, 225u8),
+        input_hover: hemoui_core.Color.rgb(148u8, 163u8, 184u8),
+        scroll_bg: hemoui_core.Color.rgb(248u8, 250u8, 252u8),
+        row_bg: hemoui_core.Color.rgb(241u8, 244u8, 249u8),
+        row_hover: hemoui_core.Color.rgb(230u8, 236u8, 245u8),
+        row_sel_bg: hemoui_core.Color.rgb(255u8, 228u8, 232u8),
+        row_sel_border: hemoui_core.Color.rgb(244u8, 63u8, 94u8),
+        row_sel_fg: hemoui_core.Color.rgb(136u8, 19u8, 55u8),
+        track_bg: hemoui_core.Color.rgb(226u8, 232u8, 240u8),
+        switch_off_bg: hemoui_core.Color.rgb(203u8, 213u8, 225u8),
+        focus_ring: hemoui_core.Color.rgb(217u8, 119u8, 6u8),
+        modal_bg: hemoui_core.Color.rgb(255u8, 255u8, 255u8),
+        modal_border: hemoui_core.Color.rgb(203u8, 213u8, 225u8),
+        modal_shadow: hemoui_core.Color.rgba(15u8, 23u8, 42u8, 72u8),
+    }
+}
+
+priv fn rule_surface(p: ThemePalette) -> hemoui_core.StyleRule {
+    let base = hemoui_core.StateSlot.with_radius(
         hemoui_core.StateSlot.with_border(
             hemoui_core.StateSlot.with_fg(
-                hemoui_core.StateSlot.with_bg(
-                    hemoui_core.StateSlot.empty(),
-                    hemoui_core.Color.rgb(22u8, 27u8, 38u8),
-                ),
-                hemoui_core.Color.rgb(232u8, 237u8, 246u8),
+                hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.surface),
+                p.text,
             ),
-            hemoui_core.Color.rgb(45u8, 55u8, 72u8),
+            p.surface_border,
             1.0,
         ),
-        10.0,
+        12.0,
     )
-    let card = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: card_base,
-            hover: hemoui_core.StateSlot.empty(),
-            active: hemoui_core.StateSlot.empty(),
-            focus_visible: hemoui_core.StateSlot.empty(),
-            disabled: hemoui_core.StateSlot.empty(),
-        },
-    )
+    hemoui_core.StyleRule {
+        base: base,
+        hover: hemoui_core.StateSlot.empty(),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.empty(),
+        disabled: hemoui_core.StateSlot.empty(),
+    }
+}
 
-    let title = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule.plain(
-            hemoui_core.Color.transparent(),
-            hemoui_core.Color.rgb(245u8, 248u8, 255u8),
+priv fn rule_primary_btn(p: ThemePalette) -> hemoui_core.StyleRule {
+    hemoui_core.StyleRule {
+        base: hemoui_core.StateSlot.with_shadow(
+            hemoui_core.StateSlot.with_font(
+                hemoui_core.StateSlot.with_radius(
+                    hemoui_core.StateSlot.with_border(
+                        hemoui_core.StateSlot.with_fg(
+                            hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.accent),
+                            hemoui_core.Color.white(),
+                        ),
+                        p.accent,
+                        1.0,
+                    ),
+                    8.0,
+                ),
+                13.5,
+                600u16,
+            ),
+            p.accent_shadow,
+            10.0,
+            3.0,
         ),
-    )
-
-    let muted_label = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule.plain(
-            hemoui_core.Color.transparent(),
-            hemoui_core.Color.rgb(156u8, 168u8, 190u8),
+        hover: hemoui_core.StateSlot.with_border(
+            hemoui_core.StateSlot.with_fg(
+                hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.accent_hover),
+                hemoui_core.Color.white(),
+            ),
+            p.accent_border_hover,
+            2.0,
         ),
-    )
+        active: hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.accent_active),
+        focus_visible: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.focus_ring, 2.0),
+        disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
+    }
+}
 
-    let primary_btn = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: hemoui_core.StateSlot.with_radius(
+priv fn rule_secondary_btn(p: ThemePalette) -> hemoui_core.StyleRule {
+    hemoui_core.StyleRule {
+        base: hemoui_core.StateSlot.with_font(
+            hemoui_core.StateSlot.with_radius(
                 hemoui_core.StateSlot.with_border(
                     hemoui_core.StateSlot.with_fg(
-                        hemoui_core.StateSlot.with_bg(
-                            hemoui_core.StateSlot.empty(),
-                            hemoui_core.Color.rgb(37u8, 99u8, 235u8),
-                        ),
-                        hemoui_core.Color.white(),
+                        hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.sec_bg),
+                        p.text_body,
                     ),
-                    hemoui_core.Color.rgb(59u8, 130u8, 246u8),
+                    p.sec_border,
                     1.0,
                 ),
                 8.0,
             ),
-            hover: hemoui_core.StateSlot.with_border(
-                hemoui_core.StateSlot.with_fg(
-                    hemoui_core.StateSlot.with_bg(
-                        hemoui_core.StateSlot.empty(),
-                        hemoui_core.Color.rgb(59u8, 130u8, 246u8),
-                    ),
-                    hemoui_core.Color.rgb(255u8, 255u8, 255u8),
-                ),
-                hemoui_core.Color.rgb(147u8, 197u8, 253u8),
-                2.0,
+            13.5,
+            500u16,
+        ),
+        hover: hemoui_core.StateSlot.with_border(
+            hemoui_core.StateSlot.with_fg(
+                hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.sec_hover),
+                p.text,
             ),
-            active: hemoui_core.StateSlot.with_bg(
-                hemoui_core.StateSlot.empty(),
-                hemoui_core.Color.rgb(29u8, 78u8, 216u8),
-            ),
-            focus_visible: hemoui_core.StateSlot.with_border(
-                hemoui_core.StateSlot.empty(),
-                hemoui_core.Color.rgb(250u8, 204u8, 21u8),
-                2.0,
-            ),
-            disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
-        },
-    )
+            p.sec_border_hover,
+            1.5,
+        ),
+        active: hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.sec_active),
+        focus_visible: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.focus_ring, 2.0),
+        disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.42),
+    }
+}
 
-    let secondary_btn = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: hemoui_core.StateSlot.with_radius(
+priv fn rule_tab(p: ThemePalette, active: bool) -> hemoui_core.StyleRule {
+    let base_bg = if active { p.tab_active_bg } else { hemoui_core.Color.transparent() }
+    let base_fg = if active { p.text } else { p.text_muted }
+    let base = hemoui_core.StateSlot.with_font(
+        hemoui_core.StateSlot.with_radius(
+            hemoui_core.StateSlot.with_fg(
+                hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), base_bg),
+                base_fg,
+            ),
+            6.0,
+        ),
+        13.0,
+        500u16,
+    )
+    let styled_base = if active {
+        hemoui_core.StateSlot.with_border(base, p.tab_active_border, 1.0)
+    } else {
+        base
+    }
+    hemoui_core.StyleRule {
+        base: styled_base,
+        hover: hemoui_core.StateSlot.with_fg(
+            hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), if active { p.tab_active_bg } else { p.sec_hover }),
+            p.text,
+        ),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.focus_ring, 2.0),
+        disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
+    }
+}
+
+priv fn rule_input(p: ThemePalette) -> hemoui_core.StyleRule {
+    hemoui_core.StyleRule {
+        base: hemoui_core.StateSlot.with_font(
+            hemoui_core.StateSlot.with_radius(
                 hemoui_core.StateSlot.with_border(
                     hemoui_core.StateSlot.with_fg(
-                        hemoui_core.StateSlot.with_bg(
-                            hemoui_core.StateSlot.empty(),
-                            hemoui_core.Color.rgb(30u8, 37u8, 52u8),
-                        ),
-                        hemoui_core.Color.rgb(218u8, 226u8, 240u8),
+                        hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.input_bg),
+                        p.text,
                     ),
-                    hemoui_core.Color.rgb(56u8, 68u8, 92u8),
+                    p.input_border,
                     1.0,
                 ),
                 8.0,
             ),
-            hover: hemoui_core.StateSlot.with_border(
-                hemoui_core.StateSlot.with_fg(
-                    hemoui_core.StateSlot.with_bg(
-                        hemoui_core.StateSlot.empty(),
-                        hemoui_core.Color.rgb(42u8, 52u8, 74u8),
-                    ),
-                    hemoui_core.Color.rgb(255u8, 255u8, 255u8),
-                ),
-                hemoui_core.Color.rgb(125u8, 165u8, 255u8),
-                1.5,
-            ),
-            active: hemoui_core.StateSlot.with_bg(
-                hemoui_core.StateSlot.empty(),
-                hemoui_core.Color.rgb(24u8, 30u8, 44u8),
-            ),
-            focus_visible: hemoui_core.StateSlot.with_border(
-                hemoui_core.StateSlot.empty(),
-                hemoui_core.Color.rgb(250u8, 204u8, 21u8),
-                2.0,
-            ),
-            disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
-        },
-    )
+            13.5,
+            400u16,
+        ),
+        hover: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.input_hover, 1.5),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.accent_hover, 2.0),
+        disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
+    }
+}
 
-    let input = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: hemoui_core.StateSlot.with_radius(
-                hemoui_core.StateSlot.with_border(
+priv fn rule_scroll_box(p: ThemePalette) -> hemoui_core.StyleRule {
+    hemoui_core.StyleRule {
+        base: hemoui_core.StateSlot.with_radius(
+            hemoui_core.StateSlot.with_border(
+                hemoui_core.StateSlot.with_fg(
+                    hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.scroll_bg),
+                    p.text_muted,
+                ),
+                p.surface_border,
+                1.0,
+            ),
+            10.0,
+        ),
+        hover: hemoui_core.StateSlot.empty(),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.empty(),
+        disabled: hemoui_core.StateSlot.empty(),
+    }
+}
+
+priv fn rule_row_item(p: ThemePalette, selected: bool) -> hemoui_core.StyleRule {
+    let base_bg = if selected { p.row_sel_bg } else { p.row_bg }
+    let base_fg = if selected { p.row_sel_fg } else { p.text_body }
+    let base = hemoui_core.StateSlot.with_font(
+        hemoui_core.StateSlot.with_radius(
+            hemoui_core.StateSlot.with_fg(
+                hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), base_bg),
+                base_fg,
+            ),
+            7.0,
+        ),
+        13.0,
+        400u16,
+    )
+    let styled_base = if selected {
+        hemoui_core.StateSlot.with_border(base, p.row_sel_border, 1.0)
+    } else {
+        base
+    }
+    hemoui_core.StyleRule {
+        base: styled_base,
+        hover: hemoui_core.StateSlot.with_fg(
+            hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), if selected { p.row_sel_bg } else { p.row_hover }),
+            if selected { p.row_sel_fg } else { p.text },
+        ),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.focus_ring, 2.0),
+        disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
+    }
+}
+
+priv fn rule_switch(p: ThemePalette, on: bool) -> hemoui_core.StyleRule {
+    let bg = if on { p.accent } else { p.switch_off_bg }
+    let fg = if on { hemoui_core.Color.white() } else { p.text_muted }
+    hemoui_core.StyleRule {
+        base: hemoui_core.StateSlot.with_mono(
+            hemoui_core.StateSlot.with_font(
+                hemoui_core.StateSlot.with_radius(
                     hemoui_core.StateSlot.with_fg(
-                        hemoui_core.StateSlot.with_bg(
-                            hemoui_core.StateSlot.empty(),
-                            hemoui_core.Color.rgb(15u8, 20u8, 30u8),
-                        ),
-                        hemoui_core.Color.rgb(240u8, 245u8, 255u8),
+                        hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), bg),
+                        fg,
                     ),
-                    hemoui_core.Color.rgb(60u8, 74u8, 100u8),
-                    1.0,
+                    12.0,
                 ),
-                8.0,
+                11.5,
+                600u16,
             ),
-            hover: hemoui_core.StateSlot.with_border(
-                hemoui_core.StateSlot.empty(),
-                hemoui_core.Color.rgb(96u8, 128u8, 185u8),
-                1.5,
-            ),
-            active: hemoui_core.StateSlot.empty(),
-            focus_visible: hemoui_core.StateSlot.with_border(
-                hemoui_core.StateSlot.empty(),
-                hemoui_core.Color.rgb(96u8, 165u8, 250u8),
-                2.0,
-            ),
-            disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
-        },
-    )
+            true,
+        ),
+        hover: hemoui_core.StateSlot.with_bg(
+            hemoui_core.StateSlot.empty(),
+            if on { p.accent_hover } else { p.sec_border_hover },
+        ),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.with_border(hemoui_core.StateSlot.empty(), p.focus_ring, 2.0),
+        disabled: hemoui_core.StateSlot.with_opacity(hemoui_core.StateSlot.empty(), 0.45),
+    }
+}
 
-    let scroll_box = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: hemoui_core.StateSlot.with_radius(
-                hemoui_core.StateSlot.with_border(
-                    hemoui_core.StateSlot.with_bg(
-                        hemoui_core.StateSlot.empty(),
-                        hemoui_core.Color.rgb(17u8, 22u8, 32u8),
-                    ),
-                    hemoui_core.Color.rgb(42u8, 52u8, 70u8),
-                    1.0,
-                ),
-                8.0,
-            ),
-            hover: hemoui_core.StateSlot.empty(),
-            active: hemoui_core.StateSlot.empty(),
-            focus_visible: hemoui_core.StateSlot.empty(),
-            disabled: hemoui_core.StateSlot.empty(),
-        },
+priv fn rule_swatch(bg: hemoui_core.Color, border: hemoui_core.Color) -> hemoui_core.StyleRule {
+    let base = hemoui_core.StateSlot.with_radius(
+        hemoui_core.StateSlot.with_border(
+            hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), bg),
+            border,
+            1.0,
+        ),
+        6.0,
     )
+    hemoui_core.StyleRule {
+        base: base,
+        hover: hemoui_core.StateSlot.empty(),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.empty(),
+        disabled: hemoui_core.StateSlot.empty(),
+    }
+}
 
-    let row_item = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: hemoui_core.StateSlot.with_radius(
-                hemoui_core.StateSlot.with_fg(
-                    hemoui_core.StateSlot.with_bg(
-                        hemoui_core.StateSlot.empty(),
-                        hemoui_core.Color.rgb(26u8, 33u8, 48u8),
-                    ),
-                    hemoui_core.Color.rgb(212u8, 222u8, 238u8),
-                ),
-                6.0,
-            ),
-            hover: hemoui_core.StateSlot.empty(),
-            active: hemoui_core.StateSlot.empty(),
-            focus_visible: hemoui_core.StateSlot.empty(),
-            disabled: hemoui_core.StateSlot.empty(),
-        },
-    )
-
-    let modal_base = hemoui_core.StateSlot.with_shadow(
+priv fn rule_modal(p: ThemePalette) -> hemoui_core.StyleRule {
+    let base = hemoui_core.StateSlot.with_shadow(
         hemoui_core.StateSlot.with_radius(
             hemoui_core.StateSlot.with_border(
                 hemoui_core.StateSlot.with_fg(
-                    hemoui_core.StateSlot.with_bg(
-                        hemoui_core.StateSlot.empty(),
-                        hemoui_core.Color.rgb(26u8, 32u8, 46u8),
-                    ),
-                    hemoui_core.Color.rgb(245u8, 248u8, 255u8),
+                    hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.modal_bg),
+                    p.text,
                 ),
-                hemoui_core.Color.rgb(96u8, 165u8, 250u8),
-                1.5,
+                p.modal_border,
+                1.0,
             ),
-            12.0,
+            14.0,
         ),
-        hemoui_core.Color.rgba(0u8, 0u8, 0u8, 140u8),
-        20.0,
-        10.0,
+        p.modal_shadow,
+        28.0,
+        14.0,
     )
-    let modal = hemoui_core.StyleSheet.insert(
-        mut sheet,
-        move hemoui_core.StyleRule {
-            base: modal_base,
-            hover: hemoui_core.StateSlot.empty(),
-            active: hemoui_core.StateSlot.empty(),
-            focus_visible: hemoui_core.StateSlot.empty(),
-            disabled: hemoui_core.StateSlot.empty(),
-        },
-    )
-
-    DemoStyles {
-        canvas_bg: canvas_bg,
-        card: card,
-        title: title,
-        muted_label: muted_label,
-        primary_btn: primary_btn,
-        secondary_btn: secondary_btn,
-        input: input,
-        scroll_box: scroll_box,
-        row_item: row_item,
-        modal: modal,
+    hemoui_core.StyleRule {
+        base: base,
+        hover: hemoui_core.StateSlot.empty(),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.empty(),
+        disabled: hemoui_core.StateSlot.empty(),
     }
+}
+
+priv fn build_styles(mut sheet: hemoui_core.StyleSheet, dark: bool) -> DemoStyles {
+    let p = palette_for(dark)
+    DemoStyles {
+        canvas_bg: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.plain(p.bg, p.text)),
+        surface: hemoui_core.StyleSheet.insert(mut sheet, move rule_surface(p)),
+        sub_surface: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.surface(p.sub_surface, 8.0)),
+        tab_track: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.surface(p.sub_surface, 8.0)),
+        tab_active: hemoui_core.StyleSheet.insert(mut sheet, move rule_tab(p, true)),
+        tab_idle: hemoui_core.StyleSheet.insert(mut sheet, move rule_tab(p, false)),
+        heading: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text, 20.0, 700u16, false)),
+        section_title: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text, 14.0, 600u16, false)),
+        body_text: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text_body, 13.5, 400u16, false)),
+        muted_label: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text_muted, 12.5, 400u16, false)),
+        mono_value: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text, 12.5, 500u16, true)),
+        mono_muted: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text_muted, 12.0, 400u16, true)),
+        primary_btn: hemoui_core.StyleSheet.insert(mut sheet, move rule_primary_btn(p)),
+        secondary_btn: hemoui_core.StyleSheet.insert(mut sheet, move rule_secondary_btn(p)),
+        input: hemoui_core.StyleSheet.insert(mut sheet, move rule_input(p)),
+        scroll_box: hemoui_core.StyleSheet.insert(mut sheet, move rule_scroll_box(p)),
+        row_item: hemoui_core.StyleSheet.insert(mut sheet, move rule_row_item(p, false)),
+        row_selected: hemoui_core.StyleSheet.insert(mut sheet, move rule_row_item(p, true)),
+        progress_track: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.surface(p.track_bg, 4.0)),
+        progress_fill: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.surface(p.accent, 4.0)),
+        switch_on: hemoui_core.StyleSheet.insert(mut sheet, move rule_switch(p, true)),
+        switch_off: hemoui_core.StyleSheet.insert(mut sheet, move rule_switch(p, false)),
+        divider: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.surface(p.surface_border, 0.0)),
+        swatch_accent: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.accent, p.sec_border)),
+        swatch_surface: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.surface, p.sec_border)),
+        swatch_elevated: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.sub_surface, p.sec_border)),
+        swatch_focus: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.focus_ring, p.sec_border)),
+        modal: hemoui_core.StyleSheet.insert(mut sheet, move rule_modal(p)),
+    }
+}
+
+/// Live theme hot-swap updating persistent `StyleSheet` rules in-place (zero widget rebuilds).
+priv fn apply_theme(mut sheet: hemoui_core.StyleSheet, s: DemoStyles, dark: bool) fails { hemoui_core.UiError } {
+    let p = palette_for(dark)
+    hemoui_core.StyleSheet.update(mut sheet, s.canvas_bg, move hemoui_core.StyleRule.plain(p.bg, p.text))?
+    hemoui_core.StyleSheet.update(mut sheet, s.surface, move rule_surface(p))?
+    hemoui_core.StyleSheet.update(mut sheet, s.sub_surface, move hemoui_core.StyleRule.surface(p.sub_surface, 8.0))?
+    hemoui_core.StyleSheet.update(mut sheet, s.tab_track, move hemoui_core.StyleRule.surface(p.sub_surface, 8.0))?
+    hemoui_core.StyleSheet.update(mut sheet, s.tab_active, move rule_tab(p, true))?
+    hemoui_core.StyleSheet.update(mut sheet, s.tab_idle, move rule_tab(p, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.heading, move hemoui_core.StyleRule.text(p.text, 20.0, 700u16, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.section_title, move hemoui_core.StyleRule.text(p.text, 14.0, 600u16, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.body_text, move hemoui_core.StyleRule.text(p.text_body, 13.5, 400u16, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.muted_label, move hemoui_core.StyleRule.text(p.text_muted, 12.5, 400u16, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.mono_value, move hemoui_core.StyleRule.text(p.text, 12.5, 500u16, true))?
+    hemoui_core.StyleSheet.update(mut sheet, s.mono_muted, move hemoui_core.StyleRule.text(p.text_muted, 12.0, 400u16, true))?
+    hemoui_core.StyleSheet.update(mut sheet, s.primary_btn, move rule_primary_btn(p))?
+    hemoui_core.StyleSheet.update(mut sheet, s.secondary_btn, move rule_secondary_btn(p))?
+    hemoui_core.StyleSheet.update(mut sheet, s.input, move rule_input(p))?
+    hemoui_core.StyleSheet.update(mut sheet, s.scroll_box, move rule_scroll_box(p))?
+    hemoui_core.StyleSheet.update(mut sheet, s.row_item, move rule_row_item(p, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.row_selected, move rule_row_item(p, true))?
+    hemoui_core.StyleSheet.update(mut sheet, s.progress_track, move hemoui_core.StyleRule.surface(p.track_bg, 4.0))?
+    hemoui_core.StyleSheet.update(mut sheet, s.progress_fill, move hemoui_core.StyleRule.surface(p.accent, 4.0))?
+    hemoui_core.StyleSheet.update(mut sheet, s.switch_on, move rule_switch(p, true))?
+    hemoui_core.StyleSheet.update(mut sheet, s.switch_off, move rule_switch(p, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.divider, move hemoui_core.StyleRule.surface(p.surface_border, 0.0))?
+    hemoui_core.StyleSheet.update(mut sheet, s.swatch_accent, move rule_swatch(p.accent, p.sec_border))?
+    hemoui_core.StyleSheet.update(mut sheet, s.swatch_surface, move rule_swatch(p.surface, p.sec_border))?
+    hemoui_core.StyleSheet.update(mut sheet, s.swatch_elevated, move rule_swatch(p.sub_surface, p.sec_border))?
+    hemoui_core.StyleSheet.update(mut sheet, s.swatch_focus, move rule_swatch(p.focus_ring, p.sec_border))?
+    hemoui_core.StyleSheet.update(mut sheet, s.modal, move rule_modal(p))?
 }
 
 pub fn DemoApp.new(width: f32, height: f32, scale: f32) -> DemoApp {
     let session = hemoui_web.WebSession.new(width, height, scale)
-    let styles = build_styles(mut session.runtime.styles)
+    let styles = build_styles(mut session.runtime.styles, true)
 
     // Global shortcut 'm' (109) toggles modal when not typing; Ctrl+S overrides text input.
     hemoui_core.UiRuntime.register_shortcut(
@@ -308,15 +539,25 @@ pub fn DemoApp.new(width: f32, height: f32, scale: f32) -> DemoApp {
     DemoApp {
         session: session,
         styles: styles,
-        left_clicks: 0,
-        right_clicks: 0u64,
-        middle_clicks: 0u64,
-        modal_open: false,
-        save_count: 0u64,
-        timer_ticks: 0u64,
-        http_in_flight: false,
-        http_status_line: "Idle — click Fetch API to test non-blocking fetch",
-        submitted_note: "",
+        state: DemoState {
+            dark_mode: true,
+            active_tab: TAB_WORKBENCH,
+            left_clicks: 0,
+            right_clicks: 0u64,
+            middle_clicks: 0u64,
+            modal_open: false,
+            save_count: 0u64,
+            timer_ticks: 0u64,
+            selected_row: 1u64,
+            compact_rows: false,
+            dense_gap: false,
+            http_in_flight: false,
+            http_status_line: "Ready — click Fetch API to test non-blocking fetch",
+            submitted_note: "",
+            want_fetch: false,
+            want_timer: false,
+            theme_dirty: false,
+        },
     }
 }
 
@@ -329,319 +570,1180 @@ priv fn trim_preview(text: str) -> str {
     cleaned[0..cut].clone()
 }
 
+priv fn switch_row(
+    mut rt: hemoui_core.UiRuntime,
+    key_base: u64,
+    label_txt: str,
+    checked: bool,
+    row_w: f32,
+    styles: DemoStyles,
+) -> bool fails { hemoui_core.UiError } {
+    let toggled = false
+    let spec = hemoui_core.LayoutSpec {
+        align: hemoui_core.ALIGN_CENTER,
+        ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(row_w, 28.0), 8.0)
+    }
+    let _ = hemoui_core.UiRuntime.row(mut rt, key_base, hemoui_core.StyleId.default_id(), spec) { mut r =>
+        let _ = hemoui_core.UiRuntime.label(
+            mut r,
+            key_base + 1u64,
+            label_txt,
+            styles.body_text,
+            hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(100.0, row_w - 64.0), 22.0),
+        )
+        let _ = hemoui_core.UiRuntime.spacer(mut r, key_base + 2u64, 1.0)
+        let sw_style = if checked { styles.switch_on } else { styles.switch_off }
+        let sw_label = if checked { "On" } else { "Off" }
+        let sw = hemoui_core.UiRuntime.button(
+            mut r,
+            key_base + 3u64,
+            sw_label,
+            sw_style,
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.fixed(52.0, 24.0)
+            },
+            false,
+        )
+        if sw.clicked {
+            toggled = true
+        }
+    }?
+    toggled
+}
+
+priv fn swatch_row(
+    mut rt: hemoui_core.UiRuntime,
+    key_base: u64,
+    name: str,
+    role_txt: str,
+    swatch_style: hemoui_core.StyleId,
+    row_w: f32,
+    styles: DemoStyles,
+) fails { hemoui_core.UiError } {
+    let spec = hemoui_core.LayoutSpec {
+        align: hemoui_core.ALIGN_CENTER,
+        ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(row_w, 32.0), 12.0)
+    }
+    let _ = hemoui_core.UiRuntime.row(mut rt, key_base, hemoui_core.StyleId.default_id(), spec) { mut r =>
+        let _ = hemoui_core.UiRuntime.surface(
+            mut r,
+            key_base + 1u64,
+            swatch_style,
+            hemoui_core.LayoutSpec.fixed(28.0, 28.0),
+        )
+        let _ = hemoui_core.UiRuntime.label(
+            mut r,
+            key_base + 2u64,
+            name,
+            styles.body_text,
+            hemoui_core.LayoutSpec.fixed(120.0, 22.0),
+        )
+        let _ = hemoui_core.UiRuntime.label(
+            mut r,
+            key_base + 3u64,
+            role_txt,
+            styles.mono_muted,
+            hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(80.0, row_w - 172.0), 20.0),
+        )
+    }?
+}
+
+priv fn render_header(
+    mut rt: hemoui_core.UiRuntime,
+    styles: DemoStyles,
+    mut st: DemoState,
+    content_w: f32,
+    is_wide: bool,
+) -> bool fails { hemoui_core.UiError } {
+    let changed = false
+    let left_c = st.left_clicks
+    let right_c = st.right_clicks
+    let mid_c = st.middle_clicks
+    let saves = st.save_count
+    let timers = st.timer_ticks
+    let stats_line = "Count: $left_c  Right: $right_c  Middle: $mid_c  Saves: $saves  Timers: $timers"
+
+    if is_wide {
+        let header_spec = hemoui_core.LayoutSpec {
+            align: hemoui_core.ALIGN_CENTER,
+            ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 46.0), 12.0)
+        }
+        let _ = hemoui_core.UiRuntime.row(mut rt, 10u64, hemoui_core.StyleId.default_id(), header_spec) { mut h =>
+            let title_col_w = hemoui_core.max_f32(280.0, content_w - 310.0)
+            let _ = hemoui_core.UiRuntime.column(
+                mut h,
+                11u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(title_col_w, 46.0), 2.0),
+            ) { mut tc =>
+                let _ = hemoui_core.UiRuntime.label(
+                    mut tc,
+                    12u64,
+                    "HemoUI Workbench",
+                    styles.heading,
+                    hemoui_core.LayoutSpec.fixed(title_col_w, 26.0),
+                )
+                let _ = hemoui_core.UiRuntime.label(
+                    mut tc,
+                    13u64,
+                    stats_line,
+                    styles.mono_muted,
+                    hemoui_core.LayoutSpec.fixed(title_col_w, 18.0),
+                )
+            }?
+
+            let _ = hemoui_core.UiRuntime.spacer(mut h, 14u64, 1.0)
+
+            let track_spec = hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.with_gap(
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(184.0, 36.0),
+                        hemoui_core.Edges.all(3.0),
+                    ),
+                    4.0,
+                )
+            }
+            let _ = hemoui_core.UiRuntime.row(mut h, 15u64, styles.tab_track, track_spec) { mut tr =>
+                let wb_btn = hemoui_core.UiRuntime.button(
+                    mut tr,
+                    16u64,
+                    "Workbench",
+                    if st.active_tab == TAB_WORKBENCH { styles.tab_active } else { styles.tab_idle },
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.fixed(92.0, 30.0)
+                    },
+                    false,
+                )
+                if wb_btn.clicked && st.active_tab != TAB_WORKBENCH {
+                    st.active_tab = TAB_WORKBENCH
+                    changed = true
+                }
+
+                let tok_btn = hemoui_core.UiRuntime.button(
+                    mut tr,
+                    17u64,
+                    "Tokens",
+                    if st.active_tab == TAB_TOKENS { styles.tab_active } else { styles.tab_idle },
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.fixed(82.0, 30.0)
+                    },
+                    false,
+                )
+                if tok_btn.clicked && st.active_tab != TAB_TOKENS {
+                    st.active_tab = TAB_TOKENS
+                    changed = true
+                }
+            }?
+
+            let theme_btn = hemoui_core.UiRuntime.button(
+                mut h,
+                18u64,
+                if st.dark_mode { "Light mode" } else { "Dark mode" },
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.fixed(102.0, 36.0)
+                },
+                false,
+            )
+            if theme_btn.clicked {
+                st.dark_mode = !st.dark_mode
+                st.theme_dirty = true
+                changed = true
+            }
+        }?
+    } else {
+        let header_spec = hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 86.0), 8.0)
+        let _ = hemoui_core.UiRuntime.column(mut rt, 10u64, hemoui_core.StyleId.default_id(), header_spec) { mut h =>
+            let _ = hemoui_core.UiRuntime.label(
+                mut h,
+                12u64,
+                "HemoUI Workbench",
+                styles.heading,
+                hemoui_core.LayoutSpec.fixed(content_w, 26.0),
+            )
+            let _ = hemoui_core.UiRuntime.label(
+                mut h,
+                13u64,
+                stats_line,
+                styles.mono_muted,
+                hemoui_core.LayoutSpec.fixed(content_w, 18.0),
+            )
+            let _ = hemoui_core.UiRuntime.row(
+                mut h,
+                15u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 32.0), 8.0),
+            ) { mut mr =>
+                let wb_btn = hemoui_core.UiRuntime.button(
+                    mut mr,
+                    16u64,
+                    "Workbench",
+                    if st.active_tab == TAB_WORKBENCH { styles.tab_active } else { styles.tab_idle },
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.fixed(92.0, 30.0)
+                    },
+                    false,
+                )
+                if wb_btn.clicked && st.active_tab != TAB_WORKBENCH {
+                    st.active_tab = TAB_WORKBENCH
+                    changed = true
+                }
+                let tok_btn = hemoui_core.UiRuntime.button(
+                    mut mr,
+                    17u64,
+                    "Tokens",
+                    if st.active_tab == TAB_TOKENS { styles.tab_active } else { styles.tab_idle },
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.fixed(76.0, 30.0)
+                    },
+                    false,
+                )
+                if tok_btn.clicked && st.active_tab != TAB_TOKENS {
+                    st.active_tab = TAB_TOKENS
+                    changed = true
+                }
+                let _ = hemoui_core.UiRuntime.spacer(mut mr, 14u64, 1.0)
+                let theme_btn = hemoui_core.UiRuntime.button(
+                    mut mr,
+                    18u64,
+                    if st.dark_mode { "Light" } else { "Dark" },
+                    styles.secondary_btn,
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.fixed(72.0, 30.0)
+                    },
+                    false,
+                )
+                if theme_btn.clicked {
+                    st.dark_mode = !st.dark_mode
+                    st.theme_dirty = true
+                    changed = true
+                }
+            }?
+        }?
+    }
+    changed
+}
+
+priv fn render_left_column(
+    mut rt: hemoui_core.UiRuntime,
+    styles: DemoStyles,
+    mut st: DemoState,
+    left_w: f32,
+    body_h: f32,
+) -> bool fails { hemoui_core.UiError } {
+    let changed = false
+    let btn_pad = hemoui_core.Edges.xy(12.0, 6.0)
+    let _ = hemoui_core.UiRuntime.column(
+        mut rt,
+        201u64,
+        hemoui_core.StyleId.default_id(),
+        hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(left_w, body_h), 14.0),
+    ) { mut left =>
+        let _ = hemoui_core.UiRuntime.row(
+            mut left,
+            20u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(left_w, 38.0), 8.0),
+        ) { mut r =>
+            let b_count = hemoui_core.UiRuntime.button(
+                mut r,
+                21u64,
+                "Count (+1 / R-1)",
+                styles.primary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(142.0, 38.0), btn_pad)
+                },
+                false,
+            )
+            if b_count.clicked {
+                st.left_clicks += 1
+                changed = true
+            }
+            if b_count.right_clicked {
+                st.left_clicks -= 1
+                st.right_clicks += 1
+                changed = true
+            }
+            if b_count.middle_clicked {
+                st.left_clicks = 0
+                st.middle_clicks += 1
+                changed = true
+            }
+
+            let fetch_label = if st.http_in_flight { "Fetching..." } else { "Fetch API" }
+            let b_fetch = hemoui_core.UiRuntime.button(
+                mut r,
+                22u64,
+                fetch_label,
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(102.0, 38.0), btn_pad)
+                },
+                st.http_in_flight,
+            )
+            if b_fetch.clicked {
+                st.http_in_flight = true
+                st.http_status_line = "Fetching /api/status..."
+                st.want_fetch = true
+                changed = true
+            }
+
+            let b_timer = hemoui_core.UiRuntime.button(
+                mut r,
+                23u64,
+                "Timer 250ms",
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(116.0, 38.0), btn_pad)
+                },
+                false,
+            )
+            if b_timer.clicked {
+                st.want_timer = true
+            }
+
+            let b_modal = hemoui_core.UiRuntime.button(
+                mut r,
+                24u64,
+                "Open Dialog",
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(114.0, 38.0), btn_pad)
+                },
+                false,
+            )
+            if b_modal.clicked {
+                st.modal_open = true
+                changed = true
+            }
+
+            let _ = hemoui_core.UiRuntime.spacer(mut r, 24u64 + 1000u64, 1.0)
+
+            let _ = hemoui_core.UiRuntime.button(
+                mut r,
+                25u64,
+                "Disabled",
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(92.0, 38.0), btn_pad)
+                },
+                true,
+            )
+        }?
+
+        let _ = hemoui_core.UiRuntime.column(
+            mut left,
+            30u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(left_w, 68.0), 8.0),
+        ) { mut c =>
+            let inp = hemoui_core.UiRuntime.text_input(
+                mut c,
+                31u64,
+                "Type text or IME (Enter submits, Ctrl+S saves)",
+                styles.input,
+                hemoui_core.LayoutSpec.with_pad(
+                    hemoui_core.LayoutSpec.fixed(left_w, 40.0),
+                    hemoui_core.Edges.xy(12.0, 8.0),
+                ),
+                false,
+            )
+            if inp.submitted {
+                st.submitted_note = hemoui_core.UiRuntime.text_value_of(c, inp.id)
+                changed = true
+            }
+            let status_copy = st.http_status_line.clone()
+            let note_line = if st.submitted_note.is_empty() {
+                status_copy
+            } else {
+                let sub = st.submitted_note.clone()
+                "Submitted: $sub   $status_copy"
+            }
+            let _ = hemoui_core.UiRuntime.label(
+                mut c,
+                32u64,
+                note_line,
+                styles.mono_muted,
+                hemoui_core.LayoutSpec.fixed(left_w, 20.0),
+            )
+        }?
+
+        let _ = hemoui_core.UiRuntime.row(
+            mut left,
+            38u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.fixed(left_w, 22.0)
+            },
+        ) { mut lh =>
+            let _ = hemoui_core.UiRuntime.label(
+                mut lh,
+                39u64,
+                "Retained 2D ScrollView",
+                styles.section_title,
+                hemoui_core.LayoutSpec.fixed(180.0, 20.0),
+            )
+            let _ = hemoui_core.UiRuntime.spacer(mut lh, 41u64, 1.0)
+            let sel = st.selected_row
+            let _ = hemoui_core.UiRuntime.label(
+                mut lh,
+                42u64,
+                "Row #$sel selected",
+                styles.mono_muted,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_END,
+                    ..hemoui_core.LayoutSpec.fixed(160.0, 18.0)
+                },
+            )
+        }?
+
+        let scroll_h = hemoui_core.max_f32(160.0, body_h - 170.0)
+        let list_gap = if st.dense_gap { 4.0 } else { 7.0 }
+        let row_h = if st.compact_rows { 28.0 } else { 36.0 }
+        let sv_spec = hemoui_core.LayoutSpec.with_gap(
+            hemoui_core.LayoutSpec.with_pad(
+                hemoui_core.LayoutSpec.fixed(left_w, scroll_h),
+                hemoui_core.Edges { top: 10.0, right: 16.0, bottom: 14.0, left: 10.0 },
+            ),
+            list_gap,
+        )
+        let _ = hemoui_core.UiRuntime.scroll_view(mut left, 40u64, styles.scroll_box, sv_spec) { mut sv =>
+            let row_w = hemoui_core.max_f32(left_w + 180.0, 760.0)
+            for idx in 1u64..=12u64 {
+                let is_sel = st.selected_row == idx
+                let r_btn = hemoui_core.UiRuntime.button(
+                    mut sv,
+                    100u64 + idx,
+                    "Retained row $idx — wheel vertical/horizontal scroll inside clipped ScrollView",
+                    if is_sel { styles.row_selected } else { styles.row_item },
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(row_w, row_h),
+                        hemoui_core.Edges.xy(12.0, 4.0),
+                    ),
+                    false,
+                )
+                if r_btn.clicked {
+                    st.selected_row = idx
+                    changed = true
+                }
+            }
+        }?
+    }?
+    changed
+}
+
+priv fn render_inspector_column(
+    mut rt: hemoui_core.UiRuntime,
+    styles: DemoStyles,
+    mut st: DemoState,
+    right_w: f32,
+    body_h: f32,
+) -> bool fails { hemoui_core.UiError } {
+    let changed = false
+    let panel_inner_w = hemoui_core.max_f32(200.0, right_w - 36.0)
+    let _ = hemoui_core.UiRuntime.column(
+        mut rt,
+        202u64,
+        styles.surface,
+        hemoui_core.LayoutSpec.with_gap(
+            hemoui_core.LayoutSpec.with_pad(
+                hemoui_core.LayoutSpec.fixed(right_w, body_h),
+                hemoui_core.Edges.all(18.0),
+            ),
+            14.0,
+        ),
+    ) { mut insp =>
+        let _ = hemoui_core.UiRuntime.label(
+            mut insp,
+            210u64,
+            "Inspector",
+            styles.section_title,
+            hemoui_core.LayoutSpec.fixed(panel_inner_w, 22.0),
+        )
+
+        let clamped_cnt: i64 = if st.left_clicks < 0 {
+            0
+        } else if st.left_clicks > 10 {
+            10
+        } else {
+            st.left_clicks
+        }
+        let pct = clamped_cnt * 10
+        let _ = hemoui_core.UiRuntime.column(
+            mut insp,
+            211u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(panel_inner_w, 34.0), 8.0),
+        ) { mut pm =>
+            let _ = hemoui_core.UiRuntime.row(
+                mut pm,
+                212u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec.fixed(panel_inner_w, 18.0),
+            ) { mut pr =>
+                let _ = hemoui_core.UiRuntime.label(
+                    mut pr,
+                    213u64,
+                    "Counter progress",
+                    styles.muted_label,
+                    hemoui_core.LayoutSpec.fixed(120.0, 18.0),
+                )
+                let _ = hemoui_core.UiRuntime.spacer(mut pr, 214u64, 1.0)
+                let _ = hemoui_core.UiRuntime.label(
+                    mut pr,
+                    215u64,
+                    "$pct% ($clamped_cnt/10)",
+                    styles.mono_value,
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_END,
+                        ..hemoui_core.LayoutSpec.fixed(92.0, 18.0)
+                    },
+                )
+            }?
+            let fill_w = panel_inner_w * (clamped_cnt.to_f64().to_f32() / 10.0)
+            let _ = hemoui_core.UiRuntime.row(
+                mut pm,
+                216u64,
+                styles.progress_track,
+                hemoui_core.LayoutSpec.fixed(panel_inner_w, 8.0),
+            ) { mut trk =>
+                if fill_w > 0.5 {
+                    let _ = hemoui_core.UiRuntime.surface(
+                        mut trk,
+                        217u64,
+                        styles.progress_fill,
+                        hemoui_core.LayoutSpec.fixed(fill_w, 8.0),
+                    )
+                }
+            }?
+        }?
+
+        let _ = hemoui_core.UiRuntime.surface(
+            mut insp,
+            218u64,
+            styles.divider,
+            hemoui_core.LayoutSpec.fixed(panel_inner_w, 1.0),
+        )
+
+        if switch_row(mut insp, 220u64, "Compact rows", st.compact_rows, panel_inner_w, styles)? {
+            st.compact_rows = !st.compact_rows
+            changed = true
+        }
+        if switch_row(mut insp, 225u64, "Dense list gap", st.dense_gap, panel_inner_w, styles)? {
+            st.dense_gap = !st.dense_gap
+            changed = true
+        }
+        if switch_row(mut insp, 230u64, "Dark theme", st.dark_mode, panel_inner_w, styles)? {
+            st.dark_mode = !st.dark_mode
+            st.theme_dirty = true
+            changed = true
+        }
+
+        let _ = hemoui_core.UiRuntime.surface(
+            mut insp,
+            235u64,
+            styles.divider,
+            hemoui_core.LayoutSpec.fixed(panel_inner_w, 1.0),
+        )
+
+        let card_inner = hemoui_core.max_f32(160.0, panel_inner_w - 24.0)
+        let _ = hemoui_core.UiRuntime.column(
+            mut insp,
+            240u64,
+            styles.sub_surface,
+            hemoui_core.LayoutSpec.with_gap(
+                hemoui_core.LayoutSpec.with_pad(
+                    hemoui_core.LayoutSpec.fixed(panel_inner_w, 96.0),
+                    hemoui_core.Edges.all(12.0),
+                ),
+                5.0,
+            ),
+        ) { mut sel =>
+            let _ = hemoui_core.UiRuntime.label(
+                mut sel,
+                241u64,
+                "Selected row",
+                styles.muted_label,
+                hemoui_core.LayoutSpec.fixed(card_inner, 18.0),
+            )
+            let sel_id = st.selected_row
+            let _ = hemoui_core.UiRuntime.label(
+                mut sel,
+                242u64,
+                "Retained row #$sel_id",
+                styles.section_title,
+                hemoui_core.LayoutSpec.fixed(card_inner, 22.0),
+            )
+            let h_px: u32 = if st.compact_rows { 28u32 } else { 36u32 }
+            let g_px: u32 = if st.dense_gap { 4u32 } else { 7u32 }
+            let _ = hemoui_core.UiRuntime.label(
+                mut sel,
+                243u64,
+                "height: ${h_px}px   gap: ${g_px}px   caps: []",
+                styles.mono_muted,
+                hemoui_core.LayoutSpec.fixed(card_inner, 18.0),
+            )
+        }?
+
+        let _ = hemoui_core.UiRuntime.spacer(mut insp, 248u64, 1.0)
+
+        let reset_btn = hemoui_core.UiRuntime.button(
+            mut insp,
+            249u64,
+            "Reset workbench",
+            styles.secondary_btn,
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.fixed(panel_inner_w, 36.0)
+            },
+            false,
+        )
+        if reset_btn.clicked {
+            st.left_clicks = 0
+            st.right_clicks = 0u64
+            st.middle_clicks = 0u64
+            st.save_count = 0u64
+            st.timer_ticks = 0u64
+            st.selected_row = 1u64
+            st.compact_rows = false
+            st.dense_gap = false
+            st.submitted_note = ""
+            st.http_status_line = "Ready — click Fetch API to test non-blocking fetch"
+            changed = true
+        }
+    }?
+    changed
+}
+
+priv fn render_workbench_narrow(
+    mut rt: hemoui_core.UiRuntime,
+    styles: DemoStyles,
+    mut st: DemoState,
+    content_w: f32,
+    body_h: f32,
+) -> bool fails { hemoui_core.UiError } {
+    let changed = false
+    let _ = hemoui_core.UiRuntime.column(
+        mut rt,
+        200u64,
+        hemoui_core.StyleId.default_id(),
+        hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, body_h), 10.0),
+    ) { mut col =>
+        let half_w = hemoui_core.max_f32(120.0, (content_w - 8.0) * 0.5)
+        let _ = hemoui_core.UiRuntime.row(
+            mut col,
+            20u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 38.0), 8.0),
+        ) { mut r1 =>
+            let b_count = hemoui_core.UiRuntime.button(
+                mut r1,
+                21u64,
+                "Count (+1 / R-1)",
+                styles.primary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.fixed(half_w, 38.0)
+                },
+                false,
+            )
+            if b_count.clicked {
+                st.left_clicks += 1
+                changed = true
+            }
+            if b_count.right_clicked {
+                st.left_clicks -= 1
+                st.right_clicks += 1
+                changed = true
+            }
+            if b_count.middle_clicked {
+                st.left_clicks = 0
+                st.middle_clicks += 1
+                changed = true
+            }
+            let b_fetch = hemoui_core.UiRuntime.button(
+                mut r1,
+                22u64,
+                if st.http_in_flight { "Fetching..." } else { "Fetch API" },
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.fixed(half_w, 38.0)
+                },
+                st.http_in_flight,
+            )
+            if b_fetch.clicked {
+                st.http_in_flight = true
+                st.http_status_line = "Fetching /api/status..."
+                st.want_fetch = true
+                changed = true
+            }
+        }?
+
+        let third_w = hemoui_core.max_f32(84.0, (content_w - 16.0) / 3.0)
+        let _ = hemoui_core.UiRuntime.row(
+            mut col,
+            26u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 36.0), 8.0),
+        ) { mut r2 =>
+            let b_timer = hemoui_core.UiRuntime.button(
+                mut r2,
+                23u64,
+                "Timer 250ms",
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.fixed(third_w, 36.0)
+                },
+                false,
+            )
+            if b_timer.clicked {
+                st.want_timer = true
+            }
+            let b_modal = hemoui_core.UiRuntime.button(
+                mut r2,
+                24u64,
+                "Open Dialog",
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.fixed(third_w, 36.0)
+                },
+                false,
+            )
+            if b_modal.clicked {
+                st.modal_open = true
+                changed = true
+            }
+            let _ = hemoui_core.UiRuntime.button(
+                mut r2,
+                25u64,
+                "Disabled",
+                styles.secondary_btn,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.fixed(third_w, 36.0)
+                },
+                true,
+            )
+        }?
+
+        let inp = hemoui_core.UiRuntime.text_input(
+            mut col,
+            31u64,
+            "Type text or IME (Enter submits, Ctrl+S saves)",
+            styles.input,
+            hemoui_core.LayoutSpec.with_pad(
+                hemoui_core.LayoutSpec.fixed(content_w, 40.0),
+                hemoui_core.Edges.xy(12.0, 8.0),
+            ),
+            false,
+        )
+        if inp.submitted {
+            st.submitted_note = hemoui_core.UiRuntime.text_value_of(col, inp.id)
+            changed = true
+        }
+        let status_copy = st.http_status_line.clone()
+        let note_line = if st.submitted_note.is_empty() {
+            status_copy
+        } else {
+            let sub = st.submitted_note.clone()
+            "Submitted: $sub   $status_copy"
+        }
+        let _ = hemoui_core.UiRuntime.label(
+            mut col,
+            32u64,
+            note_line,
+            styles.mono_muted,
+            hemoui_core.LayoutSpec.fixed(content_w, 18.0),
+        )
+
+        // Compact mobile progress bar + list header
+        let m_cnt: i64 = if st.left_clicks < 0 { 0 } else if st.left_clicks > 10 { 10 } else { st.left_clicks }
+        let m_pct = m_cnt * 10
+        let _ = hemoui_core.UiRuntime.row(
+            mut col,
+            36u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.fixed(content_w, 18.0)
+            },
+        ) { mut mp =>
+            let sel = st.selected_row
+            let _ = hemoui_core.UiRuntime.label(
+                mut mp,
+                37u64,
+                "Row #$sel",
+                styles.section_title,
+                hemoui_core.LayoutSpec.fixed(110.0, 18.0),
+            )
+            let _ = hemoui_core.UiRuntime.spacer(mut mp, 38u64, 1.0)
+            let _ = hemoui_core.UiRuntime.label(
+                mut mp,
+                39u64,
+                "Progress $m_pct% ($m_cnt/10)",
+                styles.mono_muted,
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_END,
+                    ..hemoui_core.LayoutSpec.fixed(150.0, 18.0)
+                },
+            )
+        }?
+        let m_fill_w = content_w * (m_cnt.to_f64().to_f32() / 10.0)
+        let _ = hemoui_core.UiRuntime.row(
+            mut col,
+            41u64,
+            styles.progress_track,
+            hemoui_core.LayoutSpec.fixed(content_w, 6.0),
+        ) { mut mtrk =>
+            if m_fill_w > 0.5 {
+                let _ = hemoui_core.UiRuntime.surface(
+                    mut mtrk,
+                    42u64,
+                    styles.progress_fill,
+                    hemoui_core.LayoutSpec.fixed(m_fill_w, 6.0),
+                )
+            }
+        }?
+
+        let scroll_h = hemoui_core.max_f32(140.0, body_h - 224.0)
+        let sv_spec = hemoui_core.LayoutSpec.with_gap(
+            hemoui_core.LayoutSpec.with_pad(
+                hemoui_core.LayoutSpec.fixed(content_w, scroll_h),
+                hemoui_core.Edges { top: 8.0, right: 14.0, bottom: 12.0, left: 8.0 },
+            ),
+            6.0,
+        )
+        let _ = hemoui_core.UiRuntime.scroll_view(mut col, 40u64, styles.scroll_box, sv_spec) { mut sv =>
+            let row_w = hemoui_core.max_f32(content_w + 140.0, 480.0)
+            for idx in 1u64..=12u64 {
+                let is_sel = st.selected_row == idx
+                let r_btn = hemoui_core.UiRuntime.button(
+                    mut sv,
+                    100u64 + idx,
+                    "Retained row $idx — wheel vertical/horizontal scroll inside clipped ScrollView",
+                    if is_sel { styles.row_selected } else { styles.row_item },
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(row_w, 34.0),
+                        hemoui_core.Edges.xy(10.0, 4.0),
+                    ),
+                    false,
+                )
+                if r_btn.clicked {
+                    st.selected_row = idx
+                    changed = true
+                }
+            }
+        }?
+    }?
+    changed
+}
+
+priv fn render_tokens_view(
+    mut rt: hemoui_core.UiRuntime,
+    styles: DemoStyles,
+    dark_mode: bool,
+    content_w: f32,
+    body_h: f32,
+    is_wide: bool,
+) fails { hemoui_core.UiError } {
+    let gap = 18.0
+    if is_wide {
+        let card_w = (content_w - gap) * 0.5
+        let card_h = hemoui_core.min_f32(body_h, 360.0)
+        let inner_w = hemoui_core.max_f32(200.0, card_w - 36.0)
+        let _ = hemoui_core.UiRuntime.row(
+            mut rt,
+            300u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, card_h), gap),
+        ) { mut row =>
+            let _ = hemoui_core.UiRuntime.column(
+                mut row,
+                301u64,
+                styles.surface,
+                hemoui_core.LayoutSpec.with_gap(
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(card_w, card_h),
+                        hemoui_core.Edges.all(18.0),
+                    ),
+                    12.0,
+                ),
+            ) { mut typo =>
+                let _ = hemoui_core.UiRuntime.label(mut typo, 302u64, "Typography Scale", styles.section_title, hemoui_core.LayoutSpec.fixed(inner_w, 22.0))
+                let _ = hemoui_core.UiRuntime.surface(mut typo, 303u64, styles.divider, hemoui_core.LayoutSpec.fixed(inner_w, 1.0))
+                let _ = hemoui_core.UiRuntime.label(mut typo, 304u64, "Heading 20px Bold", styles.heading, hemoui_core.LayoutSpec.fixed(inner_w, 28.0))
+                let _ = hemoui_core.UiRuntime.label(mut typo, 305u64, "Section Title 14px Semibold", styles.section_title, hemoui_core.LayoutSpec.fixed(inner_w, 22.0))
+                let _ = hemoui_core.UiRuntime.label(mut typo, 306u64, "Body Copy 13.5px Regular — crisp Canvas2D text over WebGPU SDF", styles.body_text, hemoui_core.LayoutSpec.fixed(inner_w, 22.0))
+                let _ = hemoui_core.UiRuntime.label(mut typo, 307u64, "Muted Caption 12.5px Regular — secondary hierarchy", styles.muted_label, hemoui_core.LayoutSpec.fixed(inner_w, 20.0))
+                let _ = hemoui_core.UiRuntime.label(mut typo, 308u64, "Monospace 12.5px — @budget(max_heap_allocs: 0)  caps: []", styles.mono_value, hemoui_core.LayoutSpec.fixed(inner_w, 22.0))
+            }?
+
+            let _ = hemoui_core.UiRuntime.column(
+                mut row,
+                310u64,
+                styles.surface,
+                hemoui_core.LayoutSpec.with_gap(
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(card_w, card_h),
+                        hemoui_core.Edges.all(18.0),
+                    ),
+                    12.0,
+                ),
+            ) { mut pal =>
+                let _ = hemoui_core.UiRuntime.label(
+                    mut pal,
+                    311u64,
+                    if dark_mode { "Active Palette (Dark)" } else { "Active Palette (Light)" },
+                    styles.section_title,
+                    hemoui_core.LayoutSpec.fixed(inner_w, 22.0),
+                )
+                let _ = hemoui_core.UiRuntime.surface(mut pal, 312u64, styles.divider, hemoui_core.LayoutSpec.fixed(inner_w, 1.0))
+                swatch_row(mut pal, 320u64, "Crimson Accent", "Primary CTA & progress", styles.swatch_accent, inner_w, styles)?
+                swatch_row(mut pal, 330u64, "Panel Surface", "Primary container layer", styles.swatch_surface, inner_w, styles)?
+                swatch_row(mut pal, 340u64, "Elevated Tonal", "Borderless inner group", styles.swatch_elevated, inner_w, styles)?
+                swatch_row(mut pal, 350u64, "Focus Ring", "Accessible keyboard focus", styles.swatch_focus, inner_w, styles)?
+            }?
+        }?
+    } else {
+        let _ = hemoui_core.UiRuntime.column(
+            mut rt,
+            300u64,
+            styles.surface,
+            hemoui_core.LayoutSpec.with_gap(
+                hemoui_core.LayoutSpec.with_pad(
+                    hemoui_core.LayoutSpec.fixed(content_w, 280.0),
+                    hemoui_core.Edges.all(14.0),
+                ),
+                10.0,
+            ),
+        ) { mut typo =>
+            let cw = hemoui_core.max_f32(180.0, content_w - 28.0)
+            let _ = hemoui_core.UiRuntime.label(mut typo, 304u64, "Heading 20px Bold", styles.heading, hemoui_core.LayoutSpec.fixed(cw, 26.0))
+            let _ = hemoui_core.UiRuntime.label(mut typo, 305u64, "Section 14px Semibold", styles.section_title, hemoui_core.LayoutSpec.fixed(cw, 22.0))
+            let _ = hemoui_core.UiRuntime.label(mut typo, 306u64, "Body 13.5px Regular", styles.body_text, hemoui_core.LayoutSpec.fixed(cw, 20.0))
+            let _ = hemoui_core.UiRuntime.label(mut typo, 308u64, "Mono 12.5px — caps: []", styles.mono_value, hemoui_core.LayoutSpec.fixed(cw, 20.0))
+            swatch_row(mut typo, 320u64, "Crimson", "Primary CTA", styles.swatch_accent, cw, styles)?
+            swatch_row(mut typo, 350u64, "Focus Ring", "Keyboard focus", styles.swatch_focus, cw, styles)?
+        }?
+    }
+}
+
+priv fn render_modal(
+    mut rt: hemoui_core.UiRuntime,
+    styles: DemoStyles,
+    mut st: DemoState,
+    content_w: f32,
+) -> bool fails { hemoui_core.UiError } {
+    let changed = false
+    let modal_w = hemoui_core.min_f32(430.0, content_w)
+    let modal_inner = hemoui_core.max_f32(220.0, modal_w - 44.0)
+    let modal_spec = hemoui_core.LayoutSpec {
+        align: hemoui_core.ALIGN_CENTER,
+        ..hemoui_core.LayoutSpec.with_pad(
+            hemoui_core.LayoutSpec.fixed(modal_w, 192.0),
+            hemoui_core.Edges.all(22.0),
+        )
+    }
+    let ov = hemoui_core.UiRuntime.overlay(
+        mut rt,
+        50u64,
+        hemoui_core.OverlayOptions.modal(100),
+        styles.modal,
+        modal_spec,
+    ) { mut o =>
+        let col_spec = hemoui_core.LayoutSpec.with_gap(
+            hemoui_core.LayoutSpec.fixed(modal_inner, 148.0),
+            10.0,
+        )
+        let _ = hemoui_core.UiRuntime.column(mut o, 54u64, hemoui_core.StyleId.default_id(), col_spec) { mut mc =>
+            let _ = hemoui_core.UiRuntime.label(
+                mut mc,
+                51u64,
+                "Modal Dialog",
+                styles.heading,
+                hemoui_core.LayoutSpec.fixed(modal_inner, 26.0),
+            )
+            let _ = hemoui_core.UiRuntime.column(
+                mut mc,
+                58u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(modal_inner, 40.0), 4.0),
+            ) { mut copy =>
+                let _ = hemoui_core.UiRuntime.label(
+                    mut copy,
+                    52u64,
+                    "Mirrored into DOM as role=dialog aria-modal=true.",
+                    styles.muted_label,
+                    hemoui_core.LayoutSpec.fixed(modal_inner, 18.0),
+                )
+                let _ = hemoui_core.UiRuntime.label(
+                    mut copy,
+                    59u64,
+                    "Press Escape or click outside to dismiss.",
+                    styles.muted_label,
+                    hemoui_core.LayoutSpec.fixed(modal_inner, 18.0),
+                )
+            }?
+            let _ = hemoui_core.UiRuntime.spacer(mut mc, 55u64, 1.0)
+            let _ = hemoui_core.UiRuntime.row(
+                mut mc,
+                56u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec.fixed(modal_inner, 38.0),
+            ) { mut mr =>
+                let _ = hemoui_core.UiRuntime.spacer(mut mr, 57u64, 1.0)
+                let close_btn = hemoui_core.UiRuntime.button(
+                    mut mr,
+                    53u64,
+                    "Close Dialog",
+                    styles.primary_btn,
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_pad(
+                            hemoui_core.LayoutSpec.fixed(136.0, 38.0),
+                            hemoui_core.Edges.xy(14.0, 6.0),
+                        )
+                    },
+                    false,
+                )
+                if close_btn.clicked {
+                    st.modal_open = false
+                    changed = true
+                }
+            }?
+        }?
+    }?
+    if ov.dismissed {
+        st.modal_open = false
+        changed = true
+    }
+    changed
+}
+
 /// Steps the unified demo app by one frame and serializes the resulting `FramePacket`.
 pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { hemoui_core.TextEngine } fails { hemoui_core.UiError } {
     // 1. Drain non-blocking HTTP deliveries and timer ticks
     let deliveries = hemoui_web.WebSession.take_http_responses(mut app.session)
     for i in 0..deliveries.len() {
-        app.http_in_flight = false
+        app.state.http_in_flight = false
         let st = deliveries[i].status
         let body_txt = trim_preview(std.text.from_utf8_lossy(deliveries[i].body.view_of()))
         if st == 0u32 {
-            app.http_status_line = "Network error: $body_txt"
+            app.state.http_status_line = "Network error: $body_txt"
         } else {
-            app.http_status_line = "HTTP $st — $body_txt"
+            app.state.http_status_line = "HTTP $st — $body_txt"
         }
     }
 
     let timers = hemoui_web.WebSession.take_fired_timers(mut app.session)
-    app.timer_ticks += timers.len()
+    app.state.timer_ticks += timers.len()
 
     if hemoui_web.WebSession.take_shortcut(mut app.session) is .Some(sc) {
         if sc == SHORTCUT_TOGGLE_MODAL {
-            app.modal_open = !app.modal_open
+            app.state.modal_open = !app.state.modal_open
         } else if sc == SHORTCUT_SAVE {
-            app.save_count += 1
+            app.state.save_count += 1
         }
     }
 
-    let styles = app.styles
-    let left_clicks = app.left_clicks
-    let right_clicks = app.right_clicks
-    let middle_clicks = app.middle_clicks
-    let modal_open = app.modal_open
-    let save_count = app.save_count
-    let timer_ticks = app.timer_ticks
-    let http_in_flight = app.http_in_flight
-    let http_status_line = app.http_status_line.clone()
-    let submitted_note = app.submitted_note.clone()
+    step_session(mut app.session, app.styles, mut app.state)?
+}
 
-    let want_fetch = false
-    let want_timer = false
-
-    let out_len = hemoui_web.WebSession.step(mut app.session) { mut s =>
+priv fn step_session(
+    mut session: hemoui_web.WebSession,
+    styles: DemoStyles,
+    mut st: DemoState,
+) -> u32 needs { hemoui_core.TextEngine } fails { hemoui_core.UiError } {
+    hemoui_web.WebSession.step(mut session) { mut s =>
         let state_changed = false
         let vw = s.viewport.w
         let vh = s.viewport.h
-        let content_w = hemoui_core.max_f32(320.0, vw - 48.0)
+        let is_wide = vw >= 820.0
+        let outer_pad = if is_wide { 24.0 } else { 14.0 }
+        let content_w = hemoui_core.max_f32(280.0, vw - outer_pad * 2.0)
+        let header_h = if is_wide { 46.0 } else { 86.0 }
+        let body_h = hemoui_core.max_f32(320.0, vh - outer_pad * 2.0 - header_h - 16.0)
 
         let _ = hemoui_core.UiRuntime.begin_frame(mut s.runtime, s.window, s.viewport)
 
         let root_spec = hemoui_core.LayoutSpec.with_gap(
             hemoui_core.LayoutSpec.with_pad(
                 hemoui_core.LayoutSpec.fixed(vw, vh),
-                hemoui_core.Edges.all(24.0),
+                hemoui_core.Edges.all(outer_pad),
             ),
             16.0,
         )
         let _ = hemoui_core.UiRuntime.column(mut s.runtime, 1u64, styles.canvas_bg, root_spec) { mut rt =>
-            let _ = hemoui_core.UiRuntime.label(
-                mut rt,
-                10u64,
-                "hemoui WebAssembly Host",
-                styles.title,
-                hemoui_core.LayoutSpec.fixed(content_w, 26.0),
-            )
-            let _ = hemoui_core.UiRuntime.label(
-                mut rt,
-                11u64,
-                "Count: $left_clicks  Right: $right_clicks  Middle: $middle_clicks  Saves: $save_count  Timers: $timer_ticks",
-                styles.muted_label,
-                hemoui_core.LayoutSpec.fixed(content_w, 22.0),
-            )
+            if render_header(mut rt, styles, mut st, content_w, is_wide)? {
+                state_changed = true
+            }
 
-            // Action row (left/right/middle click, async fetch, async timer, modal, disabled)
-            let row_spec = hemoui_core.LayoutSpec.with_gap(
-                hemoui_core.LayoutSpec.fixed(content_w, 40.0),
-                10.0,
-            )
-            let _ = hemoui_core.UiRuntime.row(mut rt, 20u64, hemoui_core.StyleId.default_id(), row_spec) { mut r =>
-                let btn_pad = hemoui_core.Edges.xy(14.0, 8.0)
-                let b_count = hemoui_core.UiRuntime.button(
-                    mut r,
-                    21u64,
-                    "Count (+1 / R-1)",
-                    styles.primary_btn,
-                    hemoui_core.LayoutSpec {
-                        align: hemoui_core.ALIGN_CENTER,
-                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(148.0, 38.0), btn_pad)
-                    },
-                    false,
-                )
-                if b_count.clicked {
-                    left_clicks += 1
-                    state_changed = true
-                }
-                if b_count.right_clicked {
-                    left_clicks -= 1
-                    right_clicks += 1
-                    state_changed = true
-                }
-                if b_count.middle_clicked {
-                    left_clicks = 0
-                    middle_clicks += 1
-                    state_changed = true
-                }
-
-                let fetch_label = if http_in_flight { "Fetching..." } else { "Fetch API" }
-                let b_fetch = hemoui_core.UiRuntime.button(
-                    mut r,
-                    22u64,
-                    fetch_label,
-                    styles.secondary_btn,
-                    hemoui_core.LayoutSpec {
-                        align: hemoui_core.ALIGN_CENTER,
-                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(118.0, 38.0), btn_pad)
-                    },
-                    http_in_flight,
-                )
-                if b_fetch.clicked {
-                    http_in_flight = true
-                    http_status_line = "Fetching /api/status..."
-                    want_fetch = true
-                    state_changed = true
-                }
-
-                let b_timer = hemoui_core.UiRuntime.button(
-                    mut r,
-                    23u64,
-                    "Timer 250ms",
-                    styles.secondary_btn,
-                    hemoui_core.LayoutSpec {
-                        align: hemoui_core.ALIGN_CENTER,
-                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(126.0, 38.0), btn_pad)
-                    },
-                    false,
-                )
-                if b_timer.clicked {
-                    want_timer = true
-                }
-
-                let b_modal = hemoui_core.UiRuntime.button(
-                    mut r,
-                    24u64,
-                    "Open Dialog",
-                    styles.secondary_btn,
-                    hemoui_core.LayoutSpec {
-                        align: hemoui_core.ALIGN_CENTER,
-                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(124.0, 38.0), btn_pad)
-                    },
-                    false,
-                )
-                if b_modal.clicked {
-                    modal_open = true
-                    state_changed = true
-                }
-
-                let _ = hemoui_core.UiRuntime.button(
-                    mut r,
-                    25u64,
-                    "Disabled",
-                    styles.secondary_btn,
-                    hemoui_core.LayoutSpec {
-                        align: hemoui_core.ALIGN_CENTER,
-                        ..hemoui_core.LayoutSpec.with_pad(hemoui_core.LayoutSpec.fixed(96.0, 38.0), btn_pad)
-                    },
-                    true,
-                )
-            }?
-
-            // Text input card (focus-first keyboard + IME + Ctrl+S override)
-            let input_card_spec = hemoui_core.LayoutSpec.with_gap(
-                hemoui_core.LayoutSpec.with_pad(
-                    hemoui_core.LayoutSpec.fixed(content_w, 108.0),
-                    hemoui_core.Edges.all(14.0),
-                ),
-                8.0,
-            )
-            let _ = hemoui_core.UiRuntime.column(mut rt, 30u64, styles.card, input_card_spec) { mut c =>
-                let inner_w = hemoui_core.max_f32(240.0, content_w - 28.0)
-                let inp = hemoui_core.UiRuntime.text_input(
-                    mut c,
-                    31u64,
-                    "Type text or IME (Enter submits, Ctrl+S saves)",
-                    styles.input,
-                    hemoui_core.LayoutSpec.with_pad(
-                        hemoui_core.LayoutSpec.fixed(inner_w, 38.0),
-                        hemoui_core.Edges.xy(12.0, 8.0),
-                    ),
-                    false,
-                )
-                if inp.submitted {
-                    submitted_note = hemoui_core.UiRuntime.text_value_of(c, inp.id)
-                    state_changed = true
-                }
-                let note_line = if submitted_note.is_empty() {
-                    http_status_line.clone()
-                } else {
-                    "Submitted: $submitted_note  |  $http_status_line"
-                }
-                let _ = hemoui_core.UiRuntime.label(
-                    mut c,
-                    32u64,
-                    note_line,
-                    styles.muted_label,
-                    hemoui_core.LayoutSpec.fixed(inner_w, 24.0),
-                )
-            }?
-
-            // 2D ScrollView proving clipped paint + wheel deltaX/deltaY
-            let scroll_h = hemoui_core.max_f32(140.0, vh - 296.0)
-            let sv_spec = hemoui_core.LayoutSpec.with_gap(
-                hemoui_core.LayoutSpec.with_pad(
-                    hemoui_core.LayoutSpec.fixed(content_w, scroll_h),
-                    hemoui_core.Edges.all(12.0),
-                ),
-                8.0,
-            )
-            let _ = hemoui_core.UiRuntime.scroll_view(mut rt, 40u64, styles.scroll_box, sv_spec) { mut sv =>
-                let row_w = hemoui_core.max_f32(content_w + 180.0, 760.0)
-                for idx in 1u64..=10u64 {
-                    let _ = hemoui_core.UiRuntime.label(
-                        mut sv,
-                        100u64 + idx,
-                        "Retained row $idx — wheel vertical/horizontal scroll inside clipped ScrollView",
-                        styles.row_item,
-                        hemoui_core.LayoutSpec.with_pad(
-                            hemoui_core.LayoutSpec.fixed(row_w, 34.0),
-                            hemoui_core.Edges.xy(12.0, 6.0),
-                        ),
-                    )
-                }
-            }?
-
-            if modal_open {
-                let modal_spec = hemoui_core.LayoutSpec {
-                    align: hemoui_core.ALIGN_CENTER,
-                    ..hemoui_core.LayoutSpec.with_pad(
-                        hemoui_core.LayoutSpec.fixed(430.0, 168.0),
-                        hemoui_core.Edges.all(20.0),
-                    )
-                }
-                let ov = hemoui_core.UiRuntime.overlay(
-                    mut rt,
-                    50u64,
-                    hemoui_core.OverlayOptions.modal(100),
-                    styles.modal,
-                    modal_spec,
-                ) { mut o =>
-                    let col_spec = hemoui_core.LayoutSpec.with_gap(
-                        hemoui_core.LayoutSpec.fixed(390.0, 128.0),
-                        12.0,
-                    )
-                    let _ = hemoui_core.UiRuntime.column(mut o, 54u64, hemoui_core.StyleId.default_id(), col_spec) { mut mc =>
-                        let _ = hemoui_core.UiRuntime.label(
-                            mut mc,
-                            51u64,
-                            "Modal Dialog (Escape or click outside)",
-                            styles.title,
-                            hemoui_core.LayoutSpec.fixed(390.0, 24.0),
-                        )
-                        let _ = hemoui_core.UiRuntime.label(
-                            mut mc,
-                            52u64,
-                            "Mirrored into DOM as role=dialog aria-modal=true",
-                            styles.muted_label,
-                            hemoui_core.LayoutSpec.fixed(390.0, 22.0),
-                        )
-                        let close_btn = hemoui_core.UiRuntime.button(
-                            mut mc,
-                            53u64,
-                            "Close Dialog",
-                            styles.primary_btn,
-                            hemoui_core.LayoutSpec {
-                                align: hemoui_core.ALIGN_CENTER,
-                                ..hemoui_core.LayoutSpec.with_pad(
-                                    hemoui_core.LayoutSpec.fixed(132.0, 36.0),
-                                    hemoui_core.Edges.xy(12.0, 6.0),
-                                )
-                            },
-                            false,
-                        )
-                        if close_btn.clicked {
-                            modal_open = false
+            if st.active_tab == TAB_WORKBENCH {
+                if is_wide {
+                    let col_gap = 18.0
+                    let left_w = hemoui_core.max_f32(480.0, (content_w - col_gap) * 0.63)
+                    let right_w = hemoui_core.max_f32(250.0, content_w - col_gap - left_w)
+                    let _ = hemoui_core.UiRuntime.row(
+                        mut rt,
+                        200u64,
+                        hemoui_core.StyleId.default_id(),
+                        hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, body_h), col_gap),
+                    ) { mut split =>
+                        if render_left_column(mut split, styles, mut st, left_w, body_h)? {
+                            state_changed = true
+                        }
+                        if render_inspector_column(mut split, styles, mut st, right_w, body_h)? {
                             state_changed = true
                         }
                     }?
-                }?
-                if ov.dismissed {
-                    modal_open = false
+                } else {
+                    if render_workbench_narrow(mut rt, styles, mut st, content_w, body_h)? {
+                        state_changed = true
+                    }
+                }
+            } else {
+                render_tokens_view(mut rt, styles, st.dark_mode, content_w, body_h, is_wide)?
+            }
+
+            if st.modal_open {
+                if render_modal(mut rt, styles, mut st, content_w)? {
                     state_changed = true
                 }
             }
         }?
 
+        if st.theme_dirty {
+            st.theme_dirty = false
+            apply_theme(mut s.runtime.styles, styles, st.dark_mode)?
+        }
+
         hemoui_core.UiRuntime.end_frame(mut s.runtime)?
 
-        if want_fetch {
-            want_fetch = false
+        if st.want_fetch {
+            st.want_fetch = false
             let _ = hemoui_web.WebSession.fetch(mut s, "GET", "/api/status")
         }
-        if want_timer {
-            want_timer = false
+        if st.want_timer {
+            st.want_timer = false
             let _ = hemoui_web.WebSession.schedule_timer(mut s, 250u64)
         }
         state_changed
     }?
-
-    app.left_clicks = left_clicks
-    app.right_clicks = right_clicks
-    app.middle_clicks = middle_clicks
-    app.modal_open = modal_open
-    app.save_count = save_count
-    app.timer_ticks = timer_ticks
-    app.http_in_flight = http_in_flight
-    app.http_status_line = http_status_line
-    app.submitted_note = submitted_note
-    out_len
 }

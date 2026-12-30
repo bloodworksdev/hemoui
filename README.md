@@ -2,13 +2,13 @@
 
 [![Written in Blood](https://img.shields.io/badge/Blood-0.0.28-dc2626)](https://github.com/anomalyco/blood)
 [![CI](https://github.com/bloodworksdev/hemoui/actions/workflows/ci.yml/badge.svg)](https://github.com/bloodworksdev/hemoui/actions/workflows/ci.yml)
-[![Live Demo](https://img.shields.io/badge/Live%20Demo-WebAssembly%20157%20KB-2563eb)](https://bloodworksdev.github.io/hemoui/)
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-WebAssembly%20216%20KB-e11d48)](https://bloodworksdev.github.io/hemoui/)
 [![Release](https://img.shields.io/github/v/release/bloodworksdev/hemoui)](https://github.com/bloodworksdev/hemoui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
 Pure-core UI foundation written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`, MIT), built for zero-friction parity across **WebAssembly (WebGPU / Canvas2D)**, **Desktop (Windows, macOS, Linux)**, **TUI**, and **Mobile**.
 
-**[Try the Live WebAssembly Demo in your browser ->](https://bloodworksdev.github.io/hemoui/)** (`157 KB` pure-Blood `.wasm` with WebGPU + Canvas2D fallback, live DOM accessibility mirror, IME support, 2D ScrollView, modal dialogs, trap recovery, and non-blocking `fetch`).
+**[Try the Live WebAssembly Workbench in your browser ->](https://bloodworksdev.github.io/hemoui/)** (`216 KB` pure-Blood `.wasm` featuring WebGPU SDF + Canvas2D fallback, typography scale & monospace, live Dark/Light `StyleSheet` hot-swap, interactive switches & progress meter, native 2D scrollbars, focused caret + IME, modal scrim, DOM accessibility mirror, trap recovery, and non-blocking `fetch`).
 
 [![HemoUI Live WebAssembly Demo](docs/assets/hemoui-web-demo.png)](https://bloodworksdev.github.io/hemoui/)
 
@@ -39,16 +39,17 @@ let _ = hemoui_core.UiRuntime.row(mut rt, 20u64, styles.toolbar, row_spec) { mut
 
 ```sh
 # Pure retained UI core (caps: [], zero FFI, VM-testable)
-blood pkg add github:bloodworksdev/hemoui@v0.1.0 --path packages/hemoui_core
+blood pkg add github:bloodworksdev/hemoui@v0.2.0 --path packages/hemoui_core
 
 # Binary wire codec + single-threaded WebAssembly host runtime (caps: [], zero FFI)
-blood pkg add github:bloodworksdev/hemoui@v0.1.0 --path packages/hemoui_web
+blood pkg add github:bloodworksdev/hemoui@v0.2.0 --path packages/hemoui_web
 ```
 
 ## Compatibility
 
 | `hemoui` Tag | Tested Blood Toolchain | Targets |
 |---|---|---|
+| `v0.2.0` | `0.0.28` | Windows x86_64, Linux x86_64, macOS arm64, WebAssembly (`wasm32-unknown-unknown`) |
 | `v0.1.0` | `0.0.28` | Windows x86_64, Linux x86_64, macOS arm64, WebAssembly (`wasm32-unknown-unknown`) |
 
 > **Pre-alpha notice:** Blood is in `0.x` pre-alpha and breaks frequently before `1.0`. Every `hemoui` release pins and verifies against a specific Blood toolchain version.
@@ -57,9 +58,9 @@ blood pkg add github:bloodworksdev/hemoui@v0.1.0 --path packages/hemoui_web
 
 | Package | Role | `caps` | FFI |
 |---|---|---|---|
-| `packages/hemoui_core` | Retained generational `SlabArena` + SoA layout arrays, persistent `StyleSheet` (`base`/`hover`/`active`/`focus_visible`/`disabled` incl. `hover_color` & `hover_border`), 2-phase focus-first input router (L/M/R/X1/X2 mouse, 2D scroll, IME priority), semantic accessibility tree + `A11yDelta`, flat `RenderList`/`HostEvent`/`HostCmd` contract, and inline scoped builder | `[]` | None (`blood test --engine vm`) |
-| `packages/hemoui_web` | Binary wire protocol v1 codec (`EventBatch` / `FramePacket`), unified single-threaded `WebSession` host runtime, trap-safe `std.hot` opaque handle helpers, and zero-dependency ES module browser runtime (`web/`: WebGPU SDF + Canvas2D renderer with automatic fallback, DOM a11y + IME mirror, non-blocking `fetch` / `setTimeout` bridge) | `[]` | None (`blood test --engine vm`) |
-| `examples/web_demo` | Unified app model compiled to `wasm32-unknown-unknown --emit cdylib` (`157 KB`: `ui_init`, `ui_push_events`, `ui_step`, `ui_output_len`, `ui_read_output`, `ui_drop`) with browser `Canvas2D.measureText` import and live demo server | `[]` | `wasm32` `@export` + `hemoui_measure_text` |
+| `packages/hemoui_core` | Retained generational `SlabArena` + SoA layout arrays, persistent `StyleSheet` (`base`/`hover`/`active`/`focus_visible`/`disabled` + typography `font_size`/`font_weight`/`mono`), 2-phase focus-first input router (L/M/R/X1/X2 mouse, 2D scroll, IME priority), focused text caret & muted placeholders, native 2D scrollbars, modal backdrop scrims, `surface`/`spacer` primitives, semantic accessibility tree + `A11yDelta`, and flat `RenderList`/`HostEvent`/`HostCmd` contract | `[]` | None (`blood test --engine vm`) |
+| `packages/hemoui_web` | Binary wire protocol v1 codec (`EventBatch` / `FramePacket`), unified single-threaded `WebSession` host runtime, trap-safe `std.hot` opaque handle helpers, and zero-dependency ES module browser runtime (`web/`: WebGPU SDF + Canvas2D typography renderer with synchronous resize repaint and automatic fallback, DOM a11y + IME mirror, non-blocking `fetch` / `setTimeout` bridge) | `[]` | None (`blood test --engine vm`) |
+| `examples/web_demo` | Interactive HemoUI Workbench (`Workbench` + `Tokens` tabs, live Dark/Light theme hot-swap, inspector switches, reactive progress meter, clickable 2D ScrollView, modal dialog) compiled to `wasm32-unknown-unknown --emit cdylib` (`216 KB`) | `[]` | `wasm32` `@export` + `hemoui_measure_text` |
 
 ## Design Highlights
 

@@ -2,7 +2,8 @@ namespace hemoui_core
 
 /// Optional visual overrides for one interaction state slot (`base`, `hover`, `active`,
 /// `focus_visible`, `disabled`). Supports full background, foreground/text color (`hover_color`),
-/// border color & width (`hover_border`), corner radius, shadow, and opacity.
+/// border color & width (`hover_border`), corner radius, shadow, opacity, and typography
+/// (`font_size`, `font_weight`, `mono`).
 @derive(Copy, Eq)
 pub struct StateSlot {
     pub has_bg: bool
@@ -21,6 +22,12 @@ pub struct StateSlot {
     pub shadow_color: Color
     pub shadow_blur: f32
     pub shadow_y: f32
+    pub has_font_size: bool
+    pub font_size: f32
+    pub has_font_weight: bool
+    pub font_weight: u16
+    pub has_mono: bool
+    pub mono: bool
 }
 
 pub fn StateSlot.empty() -> StateSlot {
@@ -41,6 +48,12 @@ pub fn StateSlot.empty() -> StateSlot {
         shadow_color: Color.transparent(),
         shadow_blur: 0.0,
         shadow_y: 0.0,
+        has_font_size: false,
+        font_size: 14.0,
+        has_font_weight: false,
+        font_weight: 500u16,
+        has_mono: false,
+        mono: false,
     }
 }
 
@@ -68,6 +81,20 @@ pub fn StateSlot.with_shadow(s: StateSlot, c: Color, blur: f32, offset_y: f32) -
     StateSlot { has_shadow: true, shadow_color: c, shadow_blur: blur, shadow_y: offset_y, ..s }
 }
 
+pub fn StateSlot.with_font(s: StateSlot, size: f32, weight: u16) -> StateSlot {
+    StateSlot {
+        has_font_size: true,
+        font_size: clamp_f32(size, 8.0, 96.0),
+        has_font_weight: true,
+        font_weight: weight,
+        ..s
+    }
+}
+
+pub fn StateSlot.with_mono(s: StateSlot, mono: bool) -> StateSlot {
+    StateSlot { has_mono: true, mono: mono, ..s }
+}
+
 /// Complete interactive style definition stored persistently in `StyleSheet`.
 @derive(Eq)
 pub struct StyleRule {
@@ -80,6 +107,35 @@ pub struct StyleRule {
 
 pub fn StyleRule.plain(bg: Color, fg: Color) -> StyleRule {
     let base = StateSlot.with_fg(StateSlot.with_bg(StateSlot.empty(), bg), fg)
+    StyleRule {
+        base: base,
+        hover: StateSlot.empty(),
+        active: StateSlot.empty(),
+        focus_visible: StateSlot.empty(),
+        disabled: StateSlot.empty(),
+    }
+}
+
+pub fn StyleRule.text(fg: Color, size: f32, weight: u16, mono: bool) -> StyleRule {
+    let base = StateSlot.with_mono(
+        StateSlot.with_font(
+            StateSlot.with_fg(StateSlot.with_bg(StateSlot.empty(), Color.transparent()), fg),
+            size,
+            weight,
+        ),
+        mono,
+    )
+    StyleRule {
+        base: base,
+        hover: StateSlot.empty(),
+        active: StateSlot.empty(),
+        focus_visible: StateSlot.empty(),
+        disabled: StateSlot.empty(),
+    }
+}
+
+pub fn StyleRule.surface(bg: Color, radius: f32) -> StyleRule {
+    let base = StateSlot.with_radius(StateSlot.with_bg(StateSlot.empty(), bg), radius)
     StyleRule {
         base: base,
         hover: StateSlot.empty(),
@@ -115,6 +171,9 @@ pub struct ResolvedStyle {
     pub shadow_color: Color
     pub shadow_blur: f32
     pub shadow_y: f32
+    pub font_size: f32
+    pub font_weight: u16
+    pub mono: bool
 }
 
 priv fn apply_slot(cur: ResolvedStyle, slot: StateSlot) -> ResolvedStyle {
@@ -129,6 +188,9 @@ priv fn apply_slot(cur: ResolvedStyle, slot: StateSlot) -> ResolvedStyle {
         shadow_color: if slot.has_shadow { slot.shadow_color } else { cur.shadow_color },
         shadow_blur: if slot.has_shadow { slot.shadow_blur } else { cur.shadow_blur },
         shadow_y: if slot.has_shadow { slot.shadow_y } else { cur.shadow_y },
+        font_size: if slot.has_font_size { slot.font_size } else { cur.font_size },
+        font_weight: if slot.has_font_weight { slot.font_weight } else { cur.font_weight },
+        mono: if slot.has_mono { slot.mono } else { cur.mono },
     }
 }
 
@@ -145,6 +207,9 @@ pub fn resolve_rule(rule: StyleRule, flags: InteractionFlags) -> ResolvedStyle {
         shadow_color: Color.transparent(),
         shadow_blur: 0.0,
         shadow_y: 0.0,
+        font_size: 14.0,
+        font_weight: 500u16,
+        mono: false,
     }
     let out = apply_slot(init, rule.base)
     if flags.disabled {

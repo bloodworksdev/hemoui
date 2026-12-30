@@ -466,3 +466,52 @@ test("trap safety discards poisoned Wasm instance, re-instantiates fresh, and re
     host.destroy();
   }
 });
+
+test("typography hierarchy, live Light/Dark theme hot-swap, row selection, and Tokens tab", async () => {
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const host = await HemoUiHost.fromSource(wasmBytes, {
+    width: 1180,
+    height: 700,
+    dpr: 1,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+
+  try {
+    const f1 = host.stepNow();
+    const headingOp = f1.renderOps.find(
+      (op) => op.tag === OP_DRAW_TEXT && f1.renderStrings[op.textIndex] === "HemoUI Workbench",
+    );
+    const monoOp = f1.renderOps.find(
+      (op) => op.tag === OP_DRAW_TEXT && f1.renderStrings[op.textIndex]?.startsWith("Count: 0"),
+    );
+    assert.ok(headingOp && monoOp);
+    assert.equal(headingOp.fontSize, 20);
+    assert.equal(headingOp.fontWeight, 700);
+    assert.equal(headingOp.mono, false);
+    assert.equal(monoOp.mono, true);
+
+    // Click row 3 to select it and verify Inspector reflects Row #3
+    const row3Btn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Retained row 3");
+    assert.ok(row3Btn);
+    const fSel = clickAt(host, row3Btn, BTN_LEFT);
+    assert.ok(fSel.renderStrings.some((s) => s.includes("Retained row #3")));
+
+    // Toggle Light mode in-place via StyleSheet.update
+    const lightBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Light mode");
+    assert.ok(lightBtn);
+    const fLight = clickAt(host, lightBtn, BTN_LEFT);
+    assert.ok(fLight.renderStrings.some((s) => s === "Dark mode"));
+    const lightCanvasBg = fLight.renderOps.find((op) => op.color && op.rect && op.rect.w >= 1180);
+    assert.ok(lightCanvasBg && lightCanvasBg.color.r > 230, "Expected light canvas background after theme swap");
+
+    // Switch to Tokens tab and verify active palette + typography scale
+    const tokensBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Tokens");
+    assert.ok(tokensBtn);
+    const fTokens = clickAt(host, tokensBtn, BTN_LEFT);
+    assert.ok(fTokens.renderStrings.some((s) => s.includes("Typography Scale")));
+    assert.ok(fTokens.renderStrings.some((s) => s.includes("Active Palette (Light)")));
+  } finally {
+    host.destroy();
+  }
+});

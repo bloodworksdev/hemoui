@@ -612,12 +612,15 @@ pub fn encode_frame_packet(
             .PopClip => {
                 out.push_byte(OP_POP_CLIP)
             },
-            .DrawText { rect, text_index, color, align } => {
+            .DrawText { rect, text_index, color, align, font_size, font_weight, mono } => {
                 out.push_byte(OP_DRAW_TEXT)
                 push_rect(mut out, rect)
                 out.push_u32_le(text_index)
                 push_color(mut out, color)
                 out.push_byte(align)
+                push_f32_le(mut out, font_size)
+                out.push_u16_le(font_weight)
+                out.push_byte(if mono { 1u8 } else { 0u8 })
             },
         }
     }
@@ -776,11 +779,17 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
             let tidx = read_u32(mut r)?
             let color = read_color(mut r)?
             let align = read_u8(mut r)?
+            let font_size = read_f32(mut r)?
+            let font_weight = read_u16(mut r)?
+            let mono_byte = read_u8(mut r)?
             render_ops.push(hemoui_core.RenderOp.DrawText {
                 rect: rect,
                 text_index: tidx,
                 color: color,
                 align: align,
+                font_size: font_size,
+                font_weight: font_weight,
+                mono: mono_byte != 0u8,
             })
         } else {
             fail WireError.InvalidTag

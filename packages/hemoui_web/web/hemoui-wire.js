@@ -445,6 +445,9 @@ export function decodeFramePacket(bytes) {
           textIndex: r.u32(),
           color: r.color(),
           align: r.u8(),
+          fontSize: r.f32(),
+          fontWeight: r.u16(),
+          mono: r.u8() !== 0,
         };
         break;
       default:

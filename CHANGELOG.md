@@ -1,5 +1,22 @@
 # Changelog
 
+## v0.2.0 (2026-12-30)
+
+Tested with **Blood `v0.0.28`**.
+
+### Added
+- **First-class typography in `hemoui_core` & `hemoui_web` (`caps: []`, zero steady-state allocs):** `StateSlot.with_font(size, weight)`, `StateSlot.with_mono(bool)`, `StyleRule.text(...)`, and `StyleRule.surface(...)` propagated through `RenderOp.DrawText`, binary wire protocol `HUIW`, `TextEngine.measure`, and both `WebGPURenderer` and `Canvas2DRenderer`.
+- **Native widget polish in `hemoui_core`:**
+  - Muted placeholder rendering and live focused vertical text caret (including during active IME preedit) on `TextInput`.
+  - Native vertical and horizontal scrollbar thumbs emitted automatically by `ScrollView` when content overflows.
+  - Automatic translucent modal backdrop scrim behind `blocks_input: true` overlays.
+  - New `UiRuntime.surface` and `UiRuntime.spacer` layout primitives.
+- **Studio-grade interactive Workbench demo (`examples/web_demo`):**
+  - Responsive 2-column desktop + stacked `390px` mobile layout with `Workbench` and `Tokens` tabs.
+  - Live Dark / Light `StyleSheet.update` hot-swap synchronized with the HTML host toolbar.
+  - Interactive Inspector with reactive crimson progress meter, live layout/theme switches (`Compact rows`, `Dense list gap`, `Dark theme`), clickable retained list selection, and `Reset workbench`.
+- **Synchronous resize repaint & `onFrame` hook in `HemoUiHost`:** eliminates blank-glyph intermediate frames on viewport resize.
+
 ## v0.1.0 (2026-12-30)
 
 Tested with **Blood `v0.0.28`**.

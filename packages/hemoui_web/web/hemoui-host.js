@@ -297,6 +297,9 @@ export class HemoUiHost {
         this.a11y.applyFrame(packet);
       }
       this._executeHostCmds(packet.cmds);
+      if (typeof this.options.onFrame === "function") {
+        this.options.onFrame(packet);
+      }
 
       if (packet.header.needsRedraw) {
         this.scheduleFrame();
@@ -555,6 +558,9 @@ export class HemoUiHost {
       height: this.height,
       scale: this.dpr,
     });
+    if (!this.destroyed && !this.poisoned && this.instance) {
+      this.stepNow();
+    }
   }
 
   fallbackToCanvas2D() {

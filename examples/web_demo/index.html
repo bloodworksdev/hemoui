@@ -7,12 +7,25 @@
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0b0e14;
-        --panel: #131823;
-        --border: #253047;
-        --text: #e6ecf8;
-        --muted: #93a1bc;
-        --accent: #60a5fa;
+        --bg: #080a0f;
+        --panel: #111520;
+        --border: #1e2536;
+        --border-hover: #475575;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --accent: #f43f5e;
+        --stage-bg: #0b0d12;
+      }
+      body.theme-light {
+        color-scheme: light;
+        --bg: #eef1f6;
+        --panel: #ffffff;
+        --border: #d4dce8;
+        --border-hover: #94a3b8;
+        --text: #0f172a;
+        --muted: #475569;
+        --accent: #d91b45;
+        --stage-bg: #f6f7fa;
       }
       * {
         box-sizing: border-box;
@@ -24,40 +37,54 @@
         background: var(--bg);
         color: var(--text);
         font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        overflow-x: clip;
       }
       .shell {
         display: flex;
         flex-direction: column;
         height: 100%;
-        padding: 16px 24px 24px;
-        gap: 12px;
+        padding: 12px 20px 20px;
+        gap: 10px;
       }
       .toolbar {
         display: flex;
         align-items: center;
         justify-content: space-between;
         flex-wrap: wrap;
-        gap: 12px;
+        gap: 10px 16px;
         min-height: 36px;
       }
       .brand {
         display: flex;
         align-items: center;
-        gap: 14px;
+        flex-wrap: wrap;
+        gap: 12px;
       }
-      .brand a {
+      .brand-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
         color: var(--text);
         font-size: 14px;
         font-weight: 600;
         text-decoration: none;
+        letter-spacing: -0.01em;
       }
-      .brand a:hover {
+      .brand-link:hover {
         color: var(--accent);
+      }
+      .brand-mark {
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        background: var(--accent);
+        flex: none;
       }
       .controls {
         display: flex;
         align-items: center;
-        gap: 10px;
+        flex-wrap: wrap;
+        gap: 8px;
       }
       label {
         font-size: 13px;
@@ -68,29 +95,46 @@
         background: var(--panel);
         color: var(--text);
         border: 1px solid var(--border);
-        border-radius: 6px;
+        border-radius: 7px;
         padding: 6px 10px;
         font-size: 13px;
+        font-family: inherit;
         cursor: pointer;
       }
       select:hover,
       button:hover {
-        border-color: #4f79d4;
+        border-color: var(--border-hover);
+      }
+      select:focus-visible,
+      button:focus-visible,
+      a:focus-visible {
+        outline: 2px solid #fbbf24;
+        outline-offset: 2px;
       }
       .meta {
-        font-size: 13px;
+        font-size: 12.5px;
         color: var(--muted);
         font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        font-variant-numeric: tabular-nums;
       }
       #app-stage {
         position: relative;
         flex: 1 1 auto;
-        min-height: 480px;
+        min-height: 520px;
         border: 1px solid var(--border);
-        border-radius: 12px;
+        border-radius: 14px;
         overflow: hidden;
         outline: none;
-        background: #0d1017;
+        background: var(--stage-bg);
+      }
+      @media (max-width: 640px) {
+        .shell {
+          padding: 10px 12px 14px;
+        }
+        #app-stage {
+          min-height: 560px;
+          border-radius: 10px;
+        }
       }
     </style>
   </head>
@@ -98,7 +142,10 @@
     <div class="shell">
       <div class="toolbar">
         <div class="brand">
-          <a href="https://github.com/bloodworksdev/hemoui" target="_blank" rel="noopener noreferrer">bloodworksdev/hemoui</a>
+          <a class="brand-link" href="https://github.com/bloodworksdev/hemoui" target="_blank" rel="noopener noreferrer">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span>bloodworksdev/hemoui</span>
+          </a>
           <div class="controls">
             <label for="backend-select">Renderer</label>
             <select id="backend-select">
@@ -141,7 +188,14 @@
         if (!host) return;
         const backend = host.renderer?.backendName ?? "unknown";
         const suffix = extra ? ` — ${extra}` : "";
-        statusEl.textContent = `Backend: ${backend}  Recoveries: ${host.recoveryCount}${suffix}`;
+        statusEl.textContent = `Backend: ${backend}   Recoveries: ${host.recoveryCount}${suffix}`;
+      }
+
+      function syncShellTheme(packet) {
+        const bgOp = packet?.renderOps?.[0];
+        if (!bgOp || !bgOp.color) return;
+        const isLight = bgOp.color.r > 200 && bgOp.color.g > 200 && bgOp.color.b > 200;
+        document.body.classList.toggle("theme-light", isLight);
       }
 
       async function boot(backend) {
@@ -154,6 +208,7 @@
           backend,
           fetch: demoFetch,
           appLabel: "HemoUI WebAssembly Demo",
+          onFrame: syncShellTheme,
           onTrapRecovery: (_err, count) => {
             updateStatus(`Recovered cleanly (#${count})`);
           },
