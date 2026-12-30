@@ -1,0 +1,24 @@
+Package {
+    name: "web_demo"
+    version: "0.1.0"
+    caps: []
+    deps: [
+        Dep { name: "bloodui_core", caps: [] }
+        Dep { name: "bloodui_web", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "bloodui_measure_text"
+            "ui_init"
+            "ui_push_events"
+            "ui_step"
+            "ui_output_len"
+            "ui_read_output"
+            "ui_drop"
+            "ui_trigger_trap_for_test"
+        ]
+        common: Link {
+            ld_flags: ["--allow-undefined"]
+        }
+    }
+}

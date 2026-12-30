@@ -1,0 +1,49 @@
+namespace bloodui_web
+
+/// Standard C-ABI / Wasm export status codes (never rely on traps for recoverable errors).
+pub const ABI_OK: i32 = 0
+pub const ABI_INVALID_HANDLE: i32 = -1
+pub const ABI_WIRE_ERROR: i32 = -2
+pub const ABI_UI_ERROR: i32 = -3
+
+/// Maps a `WireError` to a stable negative status code for JS diagnostics.
+pub fn wire_error_code(err: WireError) -> i32 {
+    match err {
+        .BadMagic => -10,
+        .UnsupportedVersion => -11,
+        .Truncated => -12,
+        .TrailingBytes => -13,
+        .InvalidTag => -14,
+        .InvalidUtf8 => -15,
+        .NonFiniteFloat => -16,
+        .LimitExceeded => -17,
+    }
+}
+
+/// Trap-safe `std.hot` opaque `u64` handle helpers for `--emit cdylib` Wasm hosts (zero `std.Unsafe`).
+/// Invalid, stale, double-dropped, or wrong-type handles return `0` / `.None` / `false` cleanly.
+pub fn box_alloc<T: std.Storable>(move value: T) -> u64 {
+    match std.hot.try_box_new<T>(move value) {
+        .Ok(handle) => handle,
+        .Err(_) => 0u64,
+    }
+}
+
+/// Leases `T` out of `handle` for capability/service work (e.g. `provide { TextEngine }`),
+/// paired with `box_put`. Returns `.None` without trapping on any invalid or busy handle.
+pub fn box_take<T: std.Storable>(handle: u64) -> Option<T> {
+    if handle == 0u64 { return .None }
+    std.hot.try_box_take<T>(handle)
+}
+
+/// Restores a leased `T` back into `handle`. Returns `true` on success, `false` if handle was closed.
+pub fn box_put<T: std.Storable>(handle: u64, move value: T) -> bool {
+    if handle == 0u64 { return false }
+    std.hot.try_box_put<T>(handle, move value).is_none()
+}
+
+/// Destroys a live handle cleanly without trapping on invalid or already-freed handles.
+pub fn box_drop<T: std.Storable>(handle: u64) -> bool {
+    if handle == 0u64 { return false }
+    std.hot.try_box_drop<T>(handle)
+}

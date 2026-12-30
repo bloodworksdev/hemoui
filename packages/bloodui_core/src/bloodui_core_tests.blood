@@ -339,6 +339,49 @@ test "4-stage focus-first keyboard priority: IME > TextInput > Escape/Tab > glob
             repeat: false,
         })
         assert rt.focused == btn0.id
+
+        // 8. Focused Button activates on Enter and emits A11yDelta when text changes
+        let o_enter = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Enter,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert o_enter.consumed
+        let (_, btn_after) = step_keyboard_frame(mut rt)?
+        assert btn_after.clicked
+    }
+}
+
+test "A11yDelta emits Upsert when fixed-size label or text_input value changes" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.new()
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.button(mut rt, 1u64, "Save", StyleId.default_id(), LayoutSpec.fixed(120.0, 36.0), false)
+        let inp = UiRuntime.text_input(mut rt, 2u64, "Name", StyleId.default_id(), LayoutSpec.fixed(200.0, 32.0), false)
+        UiRuntime.end_frame(mut rt)?
+
+        // Identical frame -> zero deltas
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.button(mut rt, 1u64, "Save", StyleId.default_id(), LayoutSpec.fixed(120.0, 36.0), false)
+        let _ = UiRuntime.text_input(mut rt, 2u64, "Name", StyleId.default_id(), LayoutSpec.fixed(200.0, 32.0), false)
+        UiRuntime.end_frame(mut rt)?
+        assert rt.a11y_deltas.is_empty()
+
+        // Mutate button label + text input value while keeping identical fixed bounds & string indices
+        UiRuntime.set_text_value(mut rt, inp.id, "Alice")
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+        let _ = UiRuntime.button(mut rt, 1u64, "Saved", StyleId.default_id(), LayoutSpec.fixed(120.0, 36.0), false)
+        let _ = UiRuntime.text_input(mut rt, 2u64, "Name", StyleId.default_id(), LayoutSpec.fixed(200.0, 32.0), false)
+        UiRuntime.end_frame(mut rt)?
+
+        let upsert_count: u64 = 0
+        for i in 0..rt.a11y_deltas.len() {
+            if rt.a11y_deltas[i] is .Upsert { .. } {
+                upsert_count += 1
+            }
+        }
+        assert upsert_count >= 2
     }
 }
 

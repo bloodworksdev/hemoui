@@ -1,0 +1,633 @@
+// Zero-dependency Canvas2D and WebGPU renderers for BloodUI FramePackets.
+// WebGPU uses an analytic SDF rounded-rect/border/shadow WGSL pipeline paired with
+// a transparent Canvas2D text overlay (zero font-atlas bloat in .wasm) and falls back
+// automatically to Canvas2DRenderer when WebGPU is unavailable or device.lost fires.
+
+import {
+  ALIGN_CENTER,
+  ALIGN_END,
+  OP_DRAW_TEXT,
+  OP_FILL_RECT,
+  OP_POP_CLIP,
+  OP_PUSH_CLIP,
+  OP_SHADOW_RECT,
+  OP_STROKE_RECT,
+} from "./bloodui-wire.js";
+
+const DEFAULT_FONT_FAMILY =
+  'ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif';
+const DEFAULT_FONT_SIZE = 14;
+
+function rgbaCss(c) {
+  return `rgba(${c.r}, ${c.g}, ${c.b}, ${(c.a / 255).toFixed(4)})`;
+}
+
+function roundedRectPath(ctx, x, y, w, h, radius) {
+  const r = Math.max(0, Math.min(radius, w * 0.5, h * 0.5));
+  ctx.beginPath();
+  if (r <= 0.001) {
+    ctx.rect(x, y, w, h);
+    return;
+  }
+  if (typeof ctx.roundRect === "function") {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function drawTextOp(ctx, op, renderStrings, fontFamily, fontSize) {
+  const text = renderStrings[op.textIndex] ?? "";
+  if (!text) return;
+  const { x, y, w, h } = op.rect;
+  if (w <= 0 || h <= 0) return;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+
+  ctx.font = `500 ${fontSize}px ${fontFamily}`;
+  ctx.fillStyle = rgbaCss(op.color);
+  ctx.textBaseline = "middle";
+
+  let tx = x;
+  if (op.align === ALIGN_CENTER) {
+    ctx.textAlign = "center";
+    tx = x + w * 0.5;
+  } else if (op.align === ALIGN_END) {
+    ctx.textAlign = "right";
+    tx = x + w;
+  } else {
+    ctx.textAlign = "left";
+    tx = x;
+  }
+  ctx.fillText(text, tx, y + h * 0.5);
+  ctx.restore();
+}
+
+export class Canvas2DRenderer {
+  constructor(canvas, options = {}) {
+    this.backendName = "canvas2d";
+    this.canvas = canvas;
+    this.ctx = canvas.getContext("2d", { alpha: true });
+    this.fontFamily = options.fontFamily ?? DEFAULT_FONT_FAMILY;
+    this.fontSize = options.fontSize ?? DEFAULT_FONT_SIZE;
+    this.width = 0;
+    this.height = 0;
+    this.dpr = 1;
+  }
+
+  resize(width, height, dpr) {
+    const safeW = Math.max(1, Math.round(width));
+    const safeH = Math.max(1, Math.round(height));
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    this.width = safeW;
+    this.height = safeH;
+    this.dpr = safeDpr;
+    const pxW = Math.max(1, Math.round(safeW * safeDpr));
+    const pxH = Math.max(1, Math.round(safeH * safeDpr));
+    if (this.canvas.width !== pxW) this.canvas.width = pxW;
+    if (this.canvas.height !== pxH) this.canvas.height = pxH;
+    if (this.canvas.style) {
+      this.canvas.style.width = `${safeW}px`;
+      this.canvas.style.height = `${safeH}px`;
+    }
+  }
+
+  measureText(text, fontSize = this.fontSize) {
+    if (!this.ctx) {
+      return { w: text.length * fontSize * 0.6, h: fontSize * 1.4 };
+    }
+    this.ctx.save();
+    this.ctx.font = `500 ${fontSize}px ${this.fontFamily}`;
+    const m = this.ctx.measureText(text);
+    this.ctx.restore();
+    return { w: m.width, h: fontSize * 1.4 };
+  }
+
+  render(packet) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+
+    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.clearRect(0, 0, this.width, this.height);
+
+    let clipDepth = 0;
+    const { renderOps, renderStrings } = packet;
+
+    for (let i = 0; i < renderOps.length; i++) {
+      const op = renderOps[i];
+      switch (op.tag) {
+        case OP_SHADOW_RECT: {
+          const { x, y, w, h } = op.rect;
+          if (w <= 0 || h <= 0) break;
+          ctx.save();
+          ctx.shadowColor = rgbaCss(op.color);
+          ctx.shadowBlur = op.blur;
+          ctx.shadowOffsetX = 0;
+          ctx.shadowOffsetY = op.offsetY;
+          ctx.fillStyle = rgbaCss(op.color);
+          roundedRectPath(ctx, x, y, w, h, op.radius);
+          ctx.fill();
+          ctx.restore();
+          break;
+        }
+        case OP_FILL_RECT: {
+          const { x, y, w, h } = op.rect;
+          if (w <= 0 || h <= 0) break;
+          ctx.fillStyle = rgbaCss(op.color);
+          roundedRectPath(ctx, x, y, w, h, op.radius);
+          ctx.fill();
+          break;
+        }
+        case OP_STROKE_RECT: {
+          const { x, y, w, h } = op.rect;
+          if (w <= 0 || h <= 0 || op.width <= 0) break;
+          const half = op.width * 0.5;
+          ctx.strokeStyle = rgbaCss(op.color);
+          ctx.lineWidth = op.width;
+          roundedRectPath(
+            ctx,
+            x + half,
+            y + half,
+            Math.max(0, w - op.width),
+            Math.max(0, h - op.width),
+            Math.max(0, op.radius - half),
+          );
+          ctx.stroke();
+          break;
+        }
+        case OP_PUSH_CLIP: {
+          ctx.save();
+          ctx.beginPath();
+          ctx.rect(op.rect.x, op.rect.y, op.rect.w, op.rect.h);
+          ctx.clip();
+          clipDepth++;
+          break;
+        }
+        case OP_POP_CLIP: {
+          if (clipDepth > 0) {
+            ctx.restore();
+            clipDepth--;
+          }
+          break;
+        }
+        case OP_DRAW_TEXT: {
+          drawTextOp(ctx, op, renderStrings, this.fontFamily, this.fontSize);
+          break;
+        }
+        default:
+          break;
+      }
+    }
+
+    while (clipDepth > 0) {
+      ctx.restore();
+      clipDepth--;
+    }
+  }
+
+  destroy() {
+    this.ctx = null;
+  }
+}
+
+const WEBGPU_SDF_WGSL = /* wgsl */ `
+struct Globals {
+  viewport: vec2<f32>,
+  _pad: vec2<f32>,
+};
+
+struct Instance {
+  rect: vec4<f32>,       // x, y, w, h (logical px)
+  clip_rect: vec4<f32>,  // cx, cy, cw, ch (logical px)
+  color: vec4<f32>,      // sRGB normalized RGBA
+  params: vec4<f32>,     // radius, stroke_width, blur, kind (0=fill, 1=stroke, 2=shadow)
+};
+
+struct VsOut {
+  @builtin(position) pos: vec4<f32>,
+  @location(0) local_px: vec2<f32>,
+  @location(1) screen_px: vec2<f32>,
+  @location(2) rect_size: vec2<f32>,
+  @location(3) clip_rect: vec4<f32>,
+  @location(4) color: vec4<f32>,
+  @location(5) params: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u_globals: Globals;
+@group(0) @binding(1) var<storage, read> instances: array<Instance>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, @builtin(instance_index) iid: u32) -> VsOut {
+  let inst = instances[iid];
+  let expand = select(1.0, inst.params.z * 2.0 + 2.0, inst.params.w > 1.5);
+  var uv = vec2<f32>(0.0, 0.0);
+  if (vid == 1u || vid == 4u) { uv = vec2<f32>(1.0, 0.0); }
+  else if (vid == 2u || vid == 3u) { uv = vec2<f32>(0.0, 1.0); }
+  else if (vid == 5u) { uv = vec2<f32>(1.0, 1.0); }
+
+  let px = vec2<f32>(
+    inst.rect.x - expand + uv.x * (inst.rect.z + expand * 2.0),
+    inst.rect.y - expand + uv.y * (inst.rect.w + expand * 2.0),
+  );
+  let ndc = vec2<f32>(
+    (px.x / u_globals.viewport.x) * 2.0 - 1.0,
+    1.0 - (px.y / u_globals.viewport.y) * 2.0,
+  );
+
+  var out: VsOut;
+  out.pos = vec4<f32>(ndc, 0.0, 1.0);
+  out.local_px = px - inst.rect.xy;
+  out.screen_px = px;
+  out.rect_size = inst.rect.zw;
+  out.clip_rect = inst.clip_rect;
+  out.color = inst.color;
+  out.params = inst.params;
+  return out;
+}
+
+fn sdf_rounded_box(p: vec2<f32>, b: vec2<f32>, r: f32) -> f32 {
+  let q = abs(p) - b + vec2<f32>(r, r);
+  return min(max(q.x, q.y), 0.0) + length(max(q, vec2<f32>(0.0, 0.0))) - r;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+  if (in.screen_px.x < in.clip_rect.x ||
+      in.screen_px.y < in.clip_rect.y ||
+      in.screen_px.x > in.clip_rect.x + in.clip_rect.z ||
+      in.screen_px.y > in.clip_rect.y + in.clip_rect.w) {
+    discard;
+  }
+
+  let half_size = in.rect_size * 0.5;
+  let p = in.local_px - half_size;
+  let radius = clamp(in.params.x, 0.0, min(half_size.x, half_size.y));
+  let dist = sdf_rounded_box(p, half_size, radius);
+  var alpha = 0.0;
+
+  if (in.params.w < 0.5) {
+    // FillRect
+    alpha = 1.0 - smoothstep(-0.5, 0.5, dist);
+  } else if (in.params.w < 1.5) {
+    // StrokeRect (inset)
+    let sw = max(0.5, in.params.y);
+    let outer = 1.0 - smoothstep(-0.5, 0.5, dist);
+    let inner = 1.0 - smoothstep(-0.5, 0.5, dist + sw);
+    alpha = clamp(outer - inner, 0.0, 1.0);
+  } else {
+    // ShadowRect
+    let blur = max(1.0, in.params.z);
+    alpha = 1.0 - smoothstep(-blur * 0.5, blur, dist);
+  }
+
+  let final_a = in.color.a * alpha;
+  if (final_a <= 0.001) {
+    discard;
+  }
+  return vec4<f32>(in.color.rgb * final_a, final_a);
+}
+`;
+
+const FLOATS_PER_INSTANCE = 16;
+
+export class WebGPURenderer {
+  constructor(canvas, textCanvas, gpuContext, device, format, pipeline, uniformBuf, options = {}) {
+    this.backendName = "webgpu";
+    this.canvas = canvas;
+    this.textCanvas = textCanvas;
+    this.textCtx = textCanvas.getContext("2d", { alpha: true });
+    this.gpuContext = gpuContext;
+    this.device = device;
+    this.format = format;
+    this.pipeline = pipeline;
+    this.uniformBuf = uniformBuf;
+    this.instanceCapacity = 256;
+    this.instanceData = new Float32Array(this.instanceCapacity * FLOATS_PER_INSTANCE);
+    this.instanceBuf = this._createInstanceBuffer(this.instanceCapacity);
+    this.bindGroup = this._createBindGroup();
+    this.fontFamily = options.fontFamily ?? DEFAULT_FONT_FAMILY;
+    this.fontSize = options.fontSize ?? DEFAULT_FONT_SIZE;
+    this.width = 0;
+    this.height = 0;
+    this.dpr = 1;
+    this.lost = false;
+
+    if (device.lost && typeof device.lost.then === "function") {
+      device.lost.then(() => {
+        this.lost = true;
+        if (typeof options.onDeviceLost === "function") {
+          options.onDeviceLost();
+        }
+      });
+    }
+  }
+
+  static async create(canvas, textCanvas, options = {}) {
+    if (typeof navigator === "undefined" || !navigator.gpu) {
+      return null;
+    }
+    const adapter = await navigator.gpu.requestAdapter();
+    if (!adapter) return null;
+    const device = await adapter.requestDevice();
+    if (!device) return null;
+    const gpuContext = canvas.getContext("webgpu");
+    if (!gpuContext) return null;
+
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    gpuContext.configure({
+      device,
+      format,
+      alphaMode: "premultiplied",
+    });
+
+    const shaderModule = device.createShaderModule({ code: WEBGPU_SDF_WGSL });
+    const pipeline = device.createRenderPipeline({
+      layout: "auto",
+      vertex: { module: shaderModule, entryPoint: "vs_main" },
+      fragment: {
+        module: shaderModule,
+        entryPoint: "fs_main",
+        targets: [
+          {
+            format,
+            blend: {
+              color: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+              alpha: { srcFactor: "one", dstFactor: "one-minus-src-alpha", operation: "add" },
+            },
+          },
+        ],
+      },
+      primitive: { topology: "triangle-list" },
+    });
+
+    const uniformBuf = device.createBuffer({
+      size: 16,
+      usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST,
+    });
+
+    return new WebGPURenderer(
+      canvas,
+      textCanvas,
+      gpuContext,
+      device,
+      format,
+      pipeline,
+      uniformBuf,
+      options,
+    );
+  }
+
+  _createInstanceBuffer(cap) {
+    return this.device.createBuffer({
+      size: cap * FLOATS_PER_INSTANCE * 4,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST,
+    });
+  }
+
+  _createBindGroup() {
+    return this.device.createBindGroup({
+      layout: this.pipeline.getBindGroupLayout(0),
+      entries: [
+        { binding: 0, resource: { buffer: this.uniformBuf } },
+        { binding: 1, resource: { buffer: this.instanceBuf } },
+      ],
+    });
+  }
+
+  _ensureCapacity(count) {
+    if (count <= this.instanceCapacity) return;
+    let nextCap = this.instanceCapacity * 2;
+    while (nextCap < count) nextCap *= 2;
+    this.instanceCapacity = nextCap;
+    const nextData = new Float32Array(nextCap * FLOATS_PER_INSTANCE);
+    nextData.set(this.instanceData);
+    this.instanceData = nextData;
+    this.instanceBuf.destroy();
+    this.instanceBuf = this._createInstanceBuffer(nextCap);
+    this.bindGroup = this._createBindGroup();
+  }
+
+  resize(width, height, dpr) {
+    const safeW = Math.max(1, Math.round(width));
+    const safeH = Math.max(1, Math.round(height));
+    const safeDpr = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
+    this.width = safeW;
+    this.height = safeH;
+    this.dpr = safeDpr;
+    const pxW = Math.max(1, Math.round(safeW * safeDpr));
+    const pxH = Math.max(1, Math.round(safeH * safeDpr));
+
+    for (const c of [this.canvas, this.textCanvas]) {
+      if (c.width !== pxW) c.width = pxW;
+      if (c.height !== pxH) c.height = pxH;
+      if (c.style) {
+        c.style.width = `${safeW}px`;
+        c.style.height = `${safeH}px`;
+      }
+    }
+  }
+
+  measureText(text, fontSize = this.fontSize) {
+    if (!this.textCtx) {
+      return { w: text.length * fontSize * 0.6, h: fontSize * 1.4 };
+    }
+    this.textCtx.save();
+    this.textCtx.font = `500 ${fontSize}px ${this.fontFamily}`;
+    const m = this.textCtx.measureText(text);
+    this.textCtx.restore();
+    return { w: m.width, h: fontSize * 1.4 };
+  }
+
+  render(packet) {
+    if (this.lost) return;
+    const { renderOps, renderStrings } = packet;
+
+    const clipStack = [{ x: 0, y: 0, w: this.width, h: this.height }];
+    let instanceCount = 0;
+
+    const textCtx = this.textCtx;
+    if (textCtx) {
+      textCtx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+      textCtx.clearRect(0, 0, this.width, this.height);
+    }
+    let textClipDepth = 0;
+
+    const pushInstance = (rect, color, radius, strokeW, blur, kind) => {
+      this._ensureCapacity(instanceCount + 1);
+      const clip = clipStack[clipStack.length - 1];
+      const base = instanceCount * FLOATS_PER_INSTANCE;
+      const d = this.instanceData;
+      d[base + 0] = rect.x;
+      d[base + 1] = rect.y;
+      d[base + 2] = rect.w;
+      d[base + 3] = rect.h;
+      d[base + 4] = clip.x;
+      d[base + 5] = clip.y;
+      d[base + 6] = clip.w;
+      d[base + 7] = clip.h;
+      d[base + 8] = color.r / 255;
+      d[base + 9] = color.g / 255;
+      d[base + 10] = color.b / 255;
+      d[base + 11] = color.a / 255;
+      d[base + 12] = radius;
+      d[base + 13] = strokeW;
+      d[base + 14] = blur;
+      d[base + 15] = kind;
+      instanceCount++;
+    };
+
+    for (let i = 0; i < renderOps.length; i++) {
+      const op = renderOps[i];
+      switch (op.tag) {
+        case OP_SHADOW_RECT:
+          pushInstance(
+            { x: op.rect.x, y: op.rect.y + op.offsetY, w: op.rect.w, h: op.rect.h },
+            op.color,
+            op.radius,
+            0,
+            op.blur,
+            2,
+          );
+          break;
+        case OP_FILL_RECT:
+          pushInstance(op.rect, op.color, op.radius, 0, 0, 0);
+          if (textCtx && op.color.a > 0 && op.rect.w > 0 && op.rect.h > 0) {
+            textCtx.save();
+            textCtx.globalCompositeOperation = "destination-out";
+            textCtx.globalAlpha = op.color.a / 255;
+            textCtx.fillStyle = "#000";
+            roundedRectPath(textCtx, op.rect.x, op.rect.y, op.rect.w, op.rect.h, op.radius);
+            textCtx.fill();
+            textCtx.restore();
+          }
+          break;
+        case OP_STROKE_RECT:
+          pushInstance(op.rect, op.color, op.radius, op.width, 0, 1);
+          break;
+        case OP_PUSH_CLIP: {
+          const prev = clipStack[clipStack.length - 1];
+          const x0 = Math.max(prev.x, op.rect.x);
+          const y0 = Math.max(prev.y, op.rect.y);
+          const x1 = Math.min(prev.x + prev.w, op.rect.x + op.rect.w);
+          const y1 = Math.min(prev.y + prev.h, op.rect.y + op.rect.h);
+          clipStack.push({ x: x0, y: y0, w: Math.max(0, x1 - x0), h: Math.max(0, y1 - y0) });
+          if (textCtx) {
+            textCtx.save();
+            textCtx.beginPath();
+            textCtx.rect(x0, y0, Math.max(0, x1 - x0), Math.max(0, y1 - y0));
+            textCtx.clip();
+            textClipDepth++;
+          }
+          break;
+        }
+        case OP_POP_CLIP:
+          if (clipStack.length > 1) clipStack.pop();
+          if (textCtx && textClipDepth > 0) {
+            textCtx.restore();
+            textClipDepth--;
+          }
+          break;
+        case OP_DRAW_TEXT:
+          if (textCtx) {
+            drawTextOp(textCtx, op, renderStrings, this.fontFamily, this.fontSize);
+          }
+          break;
+        default:
+          break;
+      }
+    }
+
+    if (textCtx) {
+      while (textClipDepth > 0) {
+        textCtx.restore();
+        textClipDepth--;
+      }
+    }
+
+    this.device.queue.writeBuffer(
+      this.uniformBuf,
+      0,
+      new Float32Array([this.width, this.height, 0, 0]),
+    );
+    if (instanceCount > 0) {
+      this.device.queue.writeBuffer(
+        this.instanceBuf,
+        0,
+        this.instanceData,
+        0,
+        instanceCount * FLOATS_PER_INSTANCE,
+      );
+    }
+
+    const encoder = this.device.createCommandEncoder();
+    const view = this.gpuContext.getCurrentTexture().createView();
+    const pass = encoder.beginRenderPass({
+      colorAttachments: [
+        {
+          view,
+          clearValue: { r: 0, g: 0, b: 0, a: 0 },
+          loadOp: "clear",
+          storeOp: "store",
+        },
+      ],
+    });
+    if (instanceCount > 0) {
+      pass.setPipeline(this.pipeline);
+      pass.setBindGroup(0, this.bindGroup);
+      pass.draw(6, instanceCount, 0, 0);
+    }
+    pass.end();
+    this.device.queue.submit([encoder.finish()]);
+  }
+
+  destroy() {
+    this.lost = true;
+    try {
+      this.instanceBuf?.destroy();
+      this.uniformBuf?.destroy();
+    } catch {
+      // Ignore cleanup errors on already-lost GPU devices
+    }
+  }
+}
+
+export async function createRenderer(container, options = {}) {
+  const mode = options.backend ?? "auto";
+  const doc = options.document ?? container.ownerDocument;
+  const surfaceCanvas = doc.createElement("canvas");
+  surfaceCanvas.style.position = "absolute";
+  surfaceCanvas.style.inset = "0";
+  surfaceCanvas.style.display = "block";
+  surfaceCanvas.setAttribute("aria-hidden", "true");
+  container.appendChild(surfaceCanvas);
+
+  if (mode === "webgpu" || mode === "auto") {
+    const textCanvas = doc.createElement("canvas");
+    textCanvas.style.position = "absolute";
+    textCanvas.style.inset = "0";
+    textCanvas.style.display = "block";
+    textCanvas.style.pointerEvents = "none";
+    textCanvas.setAttribute("aria-hidden", "true");
+
+    try {
+      const gpuRenderer = await WebGPURenderer.create(surfaceCanvas, textCanvas, options);
+      if (gpuRenderer) {
+        container.appendChild(textCanvas);
+        return { renderer: gpuRenderer, surfaceCanvas, textCanvas };
+      }
+    } catch {
+      // Fall through cleanly to Canvas2D
+    }
+  }
+
+  const canvas2d = new Canvas2DRenderer(surfaceCanvas, options);
+  return { renderer: canvas2d, surfaceCanvas, textCanvas: null };
+}

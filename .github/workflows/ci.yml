@@ -22,4 +22,7 @@ jobs:
       run_windows: true
       run_lint: true
       run_vm_tests: true
-      vm_test_target: "bloodui_core"
+      vm_test_target: ""
+      wasm_entry: "web_demo"
+      wasm_target: "wasm32-unknown-unknown"
+      wasm_emit: "cdylib"

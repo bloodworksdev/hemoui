@@ -147,6 +147,18 @@ pub fn UiRuntime.layout_pass_count(rt: UiRuntime) -> u64 {
     rt.layout_passes
 }
 
+/// Returns the focus ID last diffed into `a11y_deltas` (used by hosts performing multi-pass reframes).
+pub fn UiRuntime.a11y_focus_baseline(rt: UiRuntime) -> NodeId {
+    rt.last_a11y_focus
+}
+
+/// Rewinds `a11y_nodes` back to the pre-frame `a11y_prev` baseline in O(1) so an immediate
+/// same-step re-build diffs against what the host actually received on the previous frame.
+pub fn UiRuntime.rewind_a11y_to_prev(mut rt: UiRuntime, prev_focus: NodeId) {
+    std.mem.swap(mut rt.a11y_nodes, mut rt.a11y_prev)
+    rt.last_a11y_focus = prev_focus
+}
+
 pub fn UiRuntime.register_shortcut(mut rt: UiRuntime, shortcut: Shortcut) {
     rt.shortcuts.push(shortcut)
 }
@@ -673,10 +685,25 @@ priv fn layout_node(mut arena: SlabArena, idx: u64, x: f32, y: f32, avail_w: f32
             let ci = c2.to_u64()
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind == KIND_OVERLAY {
+                let csp = SlabArena.get_spec(arena, ci)
                 let cs = measure_node(mut arena, ci)
                 let ow = if cs.w > 0.0 { min_f32(cs.w, box_w) } else { box_w }
                 let oh = if cs.h > 0.0 { min_f32(cs.h, box_h) } else { box_h }
-                layout_node(mut arena, ci, x, y, ow, oh)
+                let ox = if csp.align == ALIGN_CENTER {
+                    x + max_f32(0.0, (box_w - ow) * 0.5)
+                } else if csp.align == ALIGN_END {
+                    x + max_f32(0.0, box_w - ow)
+                } else {
+                    x
+                }
+                let oy = if csp.align == ALIGN_CENTER {
+                    y + max_f32(0.0, (box_h - oh) * 0.5)
+                } else if csp.align == ALIGN_END {
+                    y + max_f32(0.0, box_h - oh)
+                } else {
+                    y
+                }
+                layout_node(mut arena, ci, ox, oy, ow, oh)
             } else {
                 let csp = SlabArena.get_spec(arena, ci)
                 let cs = measure_node(mut arena, ci)
@@ -731,10 +758,25 @@ priv fn layout_node(mut arena: SlabArena, idx: u64, x: f32, y: f32, avail_w: f32
             let ci = c2.to_u64()
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind == KIND_OVERLAY {
+                let csp = SlabArena.get_spec(arena, ci)
                 let cs = measure_node(mut arena, ci)
                 let ow = if cs.w > 0.0 { min_f32(cs.w, box_w) } else { box_w }
                 let oh = if cs.h > 0.0 { min_f32(cs.h, box_h) } else { box_h }
-                layout_node(mut arena, ci, x, y, ow, oh)
+                let ox = if csp.align == ALIGN_CENTER {
+                    x + max_f32(0.0, (box_w - ow) * 0.5)
+                } else if csp.align == ALIGN_END {
+                    x + max_f32(0.0, box_w - ow)
+                } else {
+                    x
+                }
+                let oy = if csp.align == ALIGN_CENTER {
+                    y + max_f32(0.0, (box_h - oh) * 0.5)
+                } else if csp.align == ALIGN_END {
+                    y + max_f32(0.0, box_h - oh)
+                } else {
+                    y
+                }
+                layout_node(mut arena, ci, ox, oy, ow, oh)
             } else {
                 let csp = SlabArena.get_spec(arena, ci)
                 let cs = measure_node(mut arena, ci)
@@ -857,36 +899,53 @@ priv fn emit_node_paint(
 
     let name_idx: u32 = NODE_NONE_INDEX
     let val_idx: u32 = NODE_NONE_INDEX
+    let name_hash: u64 = 0u64
+    let val_hash: u64 = 0u64
     if !rt.arena.labels[idx].is_empty() {
         name_idx = a11y_strings.len().to_u32()
+        name_hash = key_hash_str(0u64, rt.arena.labels[idx])
         a11y_strings.push(rt.arena.labels[idx].clone())
     }
     if m.kind == KIND_TEXT_INPUT && !rt.arena.text_values[idx].is_empty() {
         val_idx = a11y_strings.len().to_u32()
+        val_hash = key_hash_str(0u64, rt.arena.text_values[idx])
         a11y_strings.push(rt.arena.text_values[idx].clone())
     }
 
     if m.kind == KIND_LABEL || m.kind == KIND_BUTTON || m.kind == KIND_TEXT_INPUT {
-        let display_text = if m.kind == KIND_TEXT_INPUT && !rt.arena.text_values[idx].is_empty() {
-            rt.arena.text_values[idx]
-        } else {
-            rt.arena.labels[idx]
-        }
-        if !display_text.is_empty() {
+        let text_rect = Rect.inset(rect, Edges {
+            top: sp.pad_top,
+            right: sp.pad_right,
+            bottom: sp.pad_bottom,
+            left: sp.pad_left,
+        })
+        if m.kind == KIND_TEXT_INPUT && rt.ime_active && rt.focused == id && !rt.ime_preedit.is_empty() {
+            let combined = rt.arena.text_values[idx].clone()
+            combined.push(rt.ime_preedit)
             let t_idx = list.strings.len().to_u32()
-            list.strings.push(display_text.clone())
-            let text_rect = Rect.inset(rect, Edges {
-                top: sp.pad_top,
-                right: sp.pad_right,
-                bottom: sp.pad_bottom,
-                left: sp.pad_left,
-            })
+            list.strings.push(move combined)
             list.ops.push(RenderOp.DrawText {
                 rect: text_rect,
                 text_index: t_idx,
                 color: resolved.fg,
                 align: sp.align,
             })
+        } else {
+            let display_text = if m.kind == KIND_TEXT_INPUT && !rt.arena.text_values[idx].is_empty() {
+                rt.arena.text_values[idx]
+            } else {
+                rt.arena.labels[idx]
+            }
+            if !display_text.is_empty() {
+                let t_idx = list.strings.len().to_u32()
+                list.strings.push(display_text.clone())
+                list.ops.push(RenderOp.DrawText {
+                    rect: text_rect,
+                    text_index: t_idx,
+                    color: resolved.fg,
+                    align: sp.align,
+                })
+            }
         }
     }
 
@@ -903,6 +962,8 @@ priv fn emit_node_paint(
         bounds: rect,
         name_index: name_idx,
         value_index: val_idx,
+        name_hash: name_hash,
+        value_hash: val_hash,
         focused: rt.focused == id,
         disabled: m.disabled,
     })
@@ -1410,6 +1471,20 @@ pub fn UiRuntime.dispatch_event(mut rt: UiRuntime, ev: HostEvent) -> InputOutcom
                         return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
                     },
                     .Escape | .Tab | .Up | .Down => {},
+                }
+            } else if NodeId.is_some(rt.focused) && SlabArena.is_alive(rt.arena, rt.focused) {
+                // Stage 2b: Focused non-editable button activates on Enter or unmodified Space
+                let idx = rt.focused.index.to_u64()
+                let fm = SlabArena.get_meta(rt.arena, idx)
+                let is_space = if key is .Character { ch } {
+                    ch == 32u32 && !mods.ctrl && !mods.alt && !mods.meta
+                } else {
+                    false
+                }
+                if fm.kind == KIND_BUTTON && !fm.disabled && (key == .Enter || is_space) {
+                    let f = rt.arena.frame_flags[idx]
+                    rt.arena.frame_flags[idx] = NodeFrameFlags { clicked: true, ..f }
+                    return InputOutcome { consumed: true, hit_node: rt.focused, fired_shortcut: .None, dismissed_overlay: .None }
                 }
             }
 

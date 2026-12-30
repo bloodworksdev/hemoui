@@ -1,0 +1,462 @@
+namespace bloodui_web
+
+priv struct SampleApp {
+    session: WebSession
+    count: u64
+    btn_style: bloodui_core.StyleId
+    inp_style: bloodui_core.StyleId
+    last_http_status: u32
+    last_http_body: str
+    timer_ticks: u64
+}
+
+priv fn sample_app_new() -> SampleApp {
+    let s = WebSession.new(640.0, 480.0, 2.0)
+    let btn_style = bloodui_core.StyleSheet.insert(
+        mut s.runtime.styles,
+        move bloodui_core.StyleRule {
+            base: bloodui_core.StateSlot.with_fg(
+                bloodui_core.StateSlot.with_bg(bloodui_core.StateSlot.empty(), bloodui_core.Color.rgb(30u8, 60u8, 120u8)),
+                bloodui_core.Color.white(),
+            ),
+            hover: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.with_fg(bloodui_core.StateSlot.empty(), bloodui_core.Color.rgb(255u8, 255u8, 180u8)),
+                bloodui_core.Color.rgb(120u8, 180u8, 255u8),
+                2.0,
+            ),
+            active: bloodui_core.StateSlot.empty(),
+            focus_visible: bloodui_core.StateSlot.empty(),
+            disabled: bloodui_core.StateSlot.empty(),
+        },
+    )
+    let inp_style = bloodui_core.StyleSheet.insert(
+        mut s.runtime.styles,
+        move bloodui_core.StyleRule.plain(bloodui_core.Color.rgb(20u8, 24u8, 32u8), bloodui_core.Color.white()),
+    )
+    SampleApp {
+        session: s,
+        count: 0u64,
+        btn_style: btn_style,
+        inp_style: inp_style,
+        last_http_status: 0u32,
+        last_http_body: "",
+        timer_ticks: 0u64,
+    }
+}
+
+priv fn render_sample_app(mut app: SampleApp) -> u32 needs { bloodui_core.TextEngine } fails { bloodui_core.UiError } {
+    let deliveries = WebSession.take_http_responses(mut app.session)
+    for i in 0..deliveries.len() {
+        app.last_http_status = deliveries[i].status
+        app.last_http_body = std.text.from_utf8_lossy(deliveries[i].body.view_of())
+    }
+    let timers = WebSession.take_fired_timers(mut app.session)
+    app.timer_ticks += timers.len()
+
+    let count_ref = app.count
+    let btn_style = app.btn_style
+    let inp_style = app.inp_style
+    let http_status = app.last_http_status
+    let http_body = app.last_http_body.clone()
+    let ticks = app.timer_ticks
+    let clicked_inc = false
+    let clicked_fetch = false
+    let clicked_timer = false
+
+    let len = WebSession.step(mut app.session) { mut s =>
+        let _ = bloodui_core.UiRuntime.begin_frame(mut s.runtime, s.window, s.viewport)
+        let _ = bloodui_core.UiRuntime.column(
+            mut s.runtime,
+            1u64,
+            bloodui_core.StyleId.default_id(),
+            bloodui_core.LayoutSpec.with_gap(bloodui_core.LayoutSpec.auto(), 8.0),
+        ) { mut rt =>
+            let _ = bloodui_core.UiRuntime.label(
+                mut rt,
+                2u64,
+                "Count: $count_ref HTTP: $http_status $http_body Ticks: $ticks",
+                bloodui_core.StyleId.default_id(),
+                bloodui_core.LayoutSpec.fixed(400.0, 24.0),
+            )
+            let b_inc = bloodui_core.UiRuntime.button(
+                mut rt,
+                3u64,
+                "Increment",
+                btn_style,
+                bloodui_core.LayoutSpec.fixed(120.0, 36.0),
+                false,
+            )
+            if b_inc.clicked {
+                clicked_inc = true
+                count_ref += 1
+            }
+            let b_fetch = bloodui_core.UiRuntime.button(
+                mut rt,
+                4u64,
+                "Fetch",
+                btn_style,
+                bloodui_core.LayoutSpec.fixed(120.0, 36.0),
+                false,
+            )
+            if b_fetch.clicked {
+                clicked_fetch = true
+            }
+            let b_timer = bloodui_core.UiRuntime.button(
+                mut rt,
+                5u64,
+                "Timer",
+                btn_style,
+                bloodui_core.LayoutSpec.fixed(120.0, 36.0),
+                false,
+            )
+            if b_timer.clicked {
+                clicked_timer = true
+            }
+            let _ = bloodui_core.UiRuntime.text_input(
+                mut rt,
+                6u64,
+                "Type here...",
+                inp_style,
+                bloodui_core.LayoutSpec.fixed(240.0, 32.0),
+                false,
+            )
+        }?
+        bloodui_core.UiRuntime.end_frame(mut s.runtime)?
+        if clicked_fetch {
+            clicked_fetch = false
+            let _ = WebSession.fetch(mut s, "GET", "/api/status")
+        }
+        if clicked_timer {
+            clicked_timer = false
+            let _ = WebSession.schedule_timer(mut s, 250u64)
+        }
+        let need_reframe = clicked_inc
+        clicked_inc = false
+        need_reframe
+    }?
+    app.count = count_ref
+    len
+}
+
+test "EventBatch binary wire roundtrip covers every HostEvent variant" {
+    let events: Vec<bloodui_core.HostEvent> = [
+        bloodui_core.HostEvent.WindowResized {
+            window: bloodui_core.WindowId.primary(),
+            size: bloodui_core.Size { w: 1280.0, h: 720.0 },
+            scale: 2.0,
+        },
+        bloodui_core.HostEvent.PointerMove {
+            window: bloodui_core.WindowId.primary(),
+            pos: bloodui_core.Point { x: 42.5, y: 18.25 },
+            mods: bloodui_core.Modifiers { shift: true, ctrl: false, alt: true, meta: false },
+        },
+        bloodui_core.HostEvent.PointerDown {
+            window: bloodui_core.WindowId.primary(),
+            pos: bloodui_core.Point { x: 10.0, y: 20.0 },
+            button: .Right,
+            click_count: 2u8,
+            mods: bloodui_core.Modifiers.ctrl_only(),
+        },
+        bloodui_core.HostEvent.PointerUp {
+            window: bloodui_core.WindowId.primary(),
+            pos: bloodui_core.Point { x: 10.0, y: 20.0 },
+            button: .X2,
+            mods: bloodui_core.Modifiers.none(),
+        },
+        bloodui_core.HostEvent.Scroll {
+            window: bloodui_core.WindowId.primary(),
+            pos: bloodui_core.Point { x: 50.0, y: 60.0 },
+            dx: -12.5,
+            dy: 48.0,
+            mods: bloodui_core.Modifiers.none(),
+        },
+        bloodui_core.HostEvent.KeyDown {
+            window: bloodui_core.WindowId.primary(),
+            key: .Character { ch: 0x3042u32 },
+            mods: bloodui_core.Modifiers.none(),
+            repeat: true,
+        },
+        bloodui_core.HostEvent.ImePreedit {
+            window: bloodui_core.WindowId.primary(),
+            text: "にほん",
+            cursor_byte: 6u64,
+        },
+        bloodui_core.HostEvent.ImeCommit {
+            window: bloodui_core.WindowId.primary(),
+            text: "日本",
+        },
+        bloodui_core.HostEvent.ImeCancel { window: bloodui_core.WindowId.primary() },
+        bloodui_core.HostEvent.HttpResponse {
+            req_id: 99u64,
+            status: 200u32,
+            body: std.bytes.of_str("{\"ok\":true}"),
+        },
+        bloodui_core.HostEvent.TimerFired { timer_id: 77u64 },
+    ]
+
+    let buf = std.bytes.Bytes.new()
+    encode_event_batch(events.view_of(), BATCH_FLAG_RESYNC_A11Y, mut buf)
+
+    let decoded: Vec<bloodui_core.HostEvent> = []
+    let hdr = decode_event_batch(buf.view_of(), mut decoded)?
+    assert hdr.flags == BATCH_FLAG_RESYNC_A11Y
+    assert hdr.event_count == 11u32
+    assert decoded.len() == 11
+
+    if decoded[2] is .PointerDown { button, click_count, .. } {
+        assert button == .Right
+        assert click_count == 2u8
+    } else {
+        assert false
+    }
+    if decoded[9] is .HttpResponse { req_id, status, body } {
+        assert req_id == 99u64
+        assert status == 200u32
+        assert std.text.from_utf8_slice(body.view_of())? == "{\"ok\":true}"
+    } else {
+        assert false
+    }
+    if decoded[10] is .TimerFired { timer_id } {
+        assert timer_id == 77u64
+    } else {
+        assert false
+    }
+}
+
+test "EventBatch decoder rejects malformed, truncated, non-finite, bad-UTF8, and oversized payloads" {
+    let out: Vec<bloodui_core.HostEvent> = []
+
+    // Empty / truncated header
+    let r_empty = try decode_event_batch(b"", mut out)
+    assert r_empty == .Err(WireError.Truncated)
+
+    // Bad magic
+    let bad_magic = std.bytes.Bytes.new()
+    bad_magic.push_u32_le(0x12345678u32)
+    bad_magic.push_u16_le(PROTOCOL_VERSION)
+    bad_magic.push_u16_le(0u16)
+    bad_magic.push_u32_le(0u32)
+    assert (try decode_event_batch(bad_magic.view_of(), mut out)) == .Err(WireError.BadMagic)
+
+    // Unsupported version
+    let bad_ver = std.bytes.Bytes.new()
+    bad_ver.push_u32_le(PROTOCOL_MAGIC)
+    bad_ver.push_u16_le(99u16)
+    bad_ver.push_u16_le(0u16)
+    bad_ver.push_u32_le(0u32)
+    assert (try decode_event_batch(bad_ver.view_of(), mut out)) == .Err(WireError.UnsupportedVersion)
+
+    // Excessive event count (DoS cap)
+    let huge_cnt = std.bytes.Bytes.new()
+    huge_cnt.push_u32_le(PROTOCOL_MAGIC)
+    huge_cnt.push_u16_le(PROTOCOL_VERSION)
+    huge_cnt.push_u16_le(0u16)
+    huge_cnt.push_u32_le(MAX_EVENTS_PER_BATCH + 1u32)
+    assert (try decode_event_batch(huge_cnt.view_of(), mut out)) == .Err(WireError.LimitExceeded)
+
+    // NaN coordinate in PointerMove
+    let nan_ev = std.bytes.Bytes.new()
+    nan_ev.push_u32_le(PROTOCOL_MAGIC)
+    nan_ev.push_u16_le(PROTOCOL_VERSION)
+    nan_ev.push_u16_le(0u16)
+    nan_ev.push_u32_le(1u32)
+    nan_ev.push_byte(EV_POINTER_MOVE)
+    nan_ev.push_u32_le(1u32)
+    nan_ev.push_u32_le(std.f32.NAN.to_bits())
+    nan_ev.push_u32_le(0u32)
+    nan_ev.push_byte(0u8)
+    assert (try decode_event_batch(nan_ev.view_of(), mut out)) == .Err(WireError.NonFiniteFloat)
+
+    // Invalid UTF-8 in ImeCommit
+    let bad_utf8 = std.bytes.Bytes.new()
+    bad_utf8.push_u32_le(PROTOCOL_MAGIC)
+    bad_utf8.push_u16_le(PROTOCOL_VERSION)
+    bad_utf8.push_u16_le(0u16)
+    bad_utf8.push_u32_le(1u32)
+    bad_utf8.push_byte(EV_IME_COMMIT)
+    bad_utf8.push_u32_le(1u32)
+    bad_utf8.push_u32_le(2u32)
+    bad_utf8.push_byte(255u8)
+    bad_utf8.push_byte(254u8)
+    assert (try decode_event_batch(bad_utf8.view_of(), mut out)) == .Err(WireError.InvalidUtf8)
+
+    // Trailing garbage bytes after valid empty batch
+    let trailing = std.bytes.Bytes.new()
+    trailing.push_u32_le(PROTOCOL_MAGIC)
+    trailing.push_u16_le(PROTOCOL_VERSION)
+    trailing.push_u16_le(0u16)
+    trailing.push_u32_le(0u32)
+    trailing.push_byte(42u8)
+    assert (try decode_event_batch(trailing.view_of(), mut out)) == .Err(WireError.TrailingBytes)
+}
+
+test "WebSession end-to-end step, click reframe, non-blocking fetch/timer, and FramePacket roundtrip" {
+    provide { bloodui_core.TextEngine.Fixed } {
+        let app = sample_app_new()
+
+        // Frame 1: initial full A11y reset + RenderList
+        let n1 = render_sample_app(mut app)?
+        assert n1 > 44u32
+        let copy_buf = Vec.filled<u8>(n1.to_u64(), 0u8)
+        let copied = WebSession.read_output(app.session, mut copy_buf.items.slice_mut(0, n1.to_u64()))
+        assert copied == n1
+
+        let f1 = decode_frame_packet(copy_buf.view_of())?
+        assert (f1.header.flags & FRAME_FLAG_FULL_A11Y_RESET) != 0u16
+        assert !f1.render_ops.is_empty()
+        assert !f1.a11y_deltas.is_empty()
+
+        // Click the "Increment" button (y = 24 + 8 = 32..68, x = 0..120)
+        let click_evs: Vec<bloodui_core.HostEvent> = [
+            bloodui_core.HostEvent.PointerDown {
+                window: bloodui_core.WindowId.primary(),
+                pos: bloodui_core.Point { x: 40.0, y: 45.0 },
+                button: .Left,
+                click_count: 1u8,
+                mods: bloodui_core.Modifiers.none(),
+            },
+            bloodui_core.HostEvent.PointerUp {
+                window: bloodui_core.WindowId.primary(),
+                pos: bloodui_core.Point { x: 40.0, y: 45.0 },
+                button: .Left,
+                mods: bloodui_core.Modifiers.none(),
+            },
+        ]
+        let ev_buf = std.bytes.Bytes.new()
+        encode_event_batch(click_evs.view_of(), 0u16, mut ev_buf)
+        assert WebSession.push_event_bytes(mut app.session, ev_buf.view_of())? == 2
+
+        let n2 = render_sample_app(mut app)?
+        assert app.count == 1
+        let f2 = decode_frame_packet(app.session.frame_out.view_of())?
+        // Zero 1-frame lag: updated count is already in FramePacket strings
+        let saw_updated = false
+        for i in 0..f2.render_strings.len() {
+            if f2.render_strings[i].starts_with("Count: 1 ") {
+                saw_updated = true
+            }
+        }
+        assert saw_updated
+        assert n2 > 44u32
+
+        // Click "Fetch" button (y = 32 + 36 + 8 = 76..112) -> emits HostCmd.HttpRequest
+        let fetch_evs: Vec<bloodui_core.HostEvent> = [
+            bloodui_core.HostEvent.PointerDown {
+                window: bloodui_core.WindowId.primary(),
+                pos: bloodui_core.Point { x: 40.0, y: 90.0 },
+                button: .Left,
+                click_count: 1u8,
+                mods: bloodui_core.Modifiers.none(),
+            },
+            bloodui_core.HostEvent.PointerUp {
+                window: bloodui_core.WindowId.primary(),
+                pos: bloodui_core.Point { x: 40.0, y: 90.0 },
+                button: .Left,
+                mods: bloodui_core.Modifiers.none(),
+            },
+        ]
+        encode_event_batch(fetch_evs.view_of(), 0u16, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut app.session, ev_buf.view_of())?
+        let _ = render_sample_app(mut app)?
+        let f3 = decode_frame_packet(app.session.frame_out.view_of())?
+
+        let emitted_req_id: u64 = 0
+        for i in 0..f3.cmds.len() {
+            if f3.cmds[i] is .HttpRequest { req_id, method, url } {
+                assert method == "GET"
+                assert url == "/api/status"
+                emitted_req_id = req_id
+            }
+        }
+        assert emitted_req_id > 0
+
+        // Simulate browser fetch() posting HttpResponse + TimerFired asynchronously
+        let async_evs: Vec<bloodui_core.HostEvent> = [
+            bloodui_core.HostEvent.HttpResponse {
+                req_id: emitted_req_id,
+                status: 200u32,
+                body: std.bytes.of_str("ready"),
+            },
+            bloodui_core.HostEvent.TimerFired { timer_id: 1u64 },
+        ]
+        encode_event_batch(async_evs.view_of(), 0u16, mut ev_buf)
+        let _ = WebSession.push_event_bytes(mut app.session, ev_buf.view_of())?
+        let _ = render_sample_app(mut app)?
+        assert app.last_http_status == 200u32
+        assert app.last_http_body == "ready"
+        assert app.timer_ticks == 1u64
+    }
+}
+
+@budget(max_heap_allocs: 0)
+priv fn encode_warm_frame_zero_alloc(
+    rt: bloodui_core.UiRuntime,
+    viewport: bloodui_core.Size,
+    mut out: std.bytes.Bytes,
+) {
+    encode_frame_packet(rt, viewport, FrameEncodeOptions.incremental(), mut out)
+}
+
+test "steady-state FramePacket encoding performs zero heap allocations (@budget max_heap_allocs: 0)" {
+    provide { bloodui_core.TextEngine.Fixed } {
+        let app = sample_app_new()
+        let _ = render_sample_app(mut app)?
+        let _ = render_sample_app(mut app)?
+        let out = std.bytes.Bytes.with_capacity(4096)
+        encode_frame_packet(app.session.runtime, app.session.viewport, FrameEncodeOptions.incremental(), mut out)
+        encode_warm_frame_zero_alloc(app.session.runtime, app.session.viewport, mut out)
+        assert out.len() > 44
+    }
+}
+
+test "copy_output_slice validates capacity and copies exact payload bytes" {
+    let src = [10u8, 20u8, 30u8, 40u8]
+    let small = Vec.filled<u8>(2, 0u8)
+    assert copy_output_slice(src, mut small.items.slice_mut(0, 2)) == 0u32
+    let exact = Vec.filled<u8>(4, 0u8)
+    assert copy_output_slice(src, mut exact.items.slice_mut(0, 4)) == 4u32
+    assert exact[0] == 10u8 && exact[3] == 40u8
+}
+
+test "pkg/verify property test: wire event batch roundtrip and adversarial fuzz never trap" {
+    verify.property(seed: 202602, trials: 120) { mut t =>
+        let x = t.uint_span(0, 1920).to_f64().to_f32()
+        let y = t.uint_span(0, 1080).to_f64().to_f32()
+        let dx = (t.uint_span(0, 400).to_i64() - 200).to_f64().to_f32()
+        let dy = (t.uint_span(0, 400).to_i64() - 200).to_f64().to_f32()
+        let req_id = t.draw<u64>()
+        let status = t.uint_span(0, 599).to_u32()
+
+        let evs: Vec<bloodui_core.HostEvent> = [
+            bloodui_core.HostEvent.Scroll {
+                window: bloodui_core.WindowId.primary(),
+                pos: bloodui_core.Point { x: x, y: y },
+                dx: dx,
+                dy: dy,
+                mods: bloodui_core.Modifiers.none(),
+            },
+            bloodui_core.HostEvent.HttpResponse {
+                req_id: req_id,
+                status: status,
+                body: [1u8, 2u8, 255u8, 0u8],
+            },
+        ]
+        let buf = std.bytes.Bytes.new()
+        encode_event_batch(evs.view_of(), 0u16, mut buf)
+        let decoded: Vec<bloodui_core.HostEvent> = []
+        let ok = match try decode_event_batch(buf.view_of(), mut decoded) {
+            .Ok(hdr) => hdr.event_count == 2u32 && decoded.len() == 2,
+            .Err(_) => false,
+        }
+        if !ok { return false }
+
+        // Truncating any non-empty valid payload MUST cleanly return WireError (never trap)
+        let cut = t.uint_span(0, buf.len() - 1)
+        let bad_out: Vec<bloodui_core.HostEvent> = []
+        let trunc_err = match try decode_event_batch(buf.view_of()[0..cut], mut bad_out) {
+            .Ok(_) => false,
+            .Err(_) => true,
+        }
+        trunc_err
+    }
+}

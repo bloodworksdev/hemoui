@@ -1,0 +1,107 @@
+namespace web_demo
+
+/// Browser Canvas2D text measurement import (`env.bloodui_measure_text` on `wasm32`).
+pub extern service BrowserText {
+    @target(os = "wasm")
+    fn measure_text(text: [u8], font_size: f32, mut out_w: f32, mut out_h: f32) -> i32 = "bloodui_measure_text"
+}
+
+/// Platform-adaptive `TextEngine`: calls browser Canvas2D metrics on `wasm32` and deterministic
+/// fixed metrics on native hosts (so the exact same package tests cleanly on Windows/Linux/macOS).
+pub layer WebTextEngine: bloodui_core.TextEngine needs { BrowserText } {
+    fn measure(text: str, font_size: f32) -> bloodui_core.Size {
+        if std.os.target() is .Wasm {
+            let out_w: f32 = 0.0
+            let out_h: f32 = 0.0
+            let ok = BrowserText.measure_text(text, font_size, mut out_w, mut out_h)
+            if ok == 1 && out_w.is_finite() && out_h.is_finite() && out_w >= 0.0 && out_h > 0.0 {
+                return bloodui_core.Size { w: out_w, h: out_h }
+            }
+        }
+        bloodui_core.Size {
+            w: text.len().to_f64().to_f32() * font_size * 0.6,
+            h: font_size * 1.4,
+        }
+    }
+}
+
+/// Allocates a new `DemoApp` in `std.hot` behind an opaque `u64` handle (`0` on failure).
+@export("ui_init")
+pub fn ui_init(width: f32, height: f32, scale: f32) -> u64 {
+    bloodui_web.box_alloc<DemoApp>(move DemoApp.new(width, height, scale))
+}
+
+/// Pushes a binary `EventBatch` into the handle's `WebSession`.
+/// Returns processed event count (`>= 0`), `ABI_INVALID_HANDLE` (`-1`), or negative wire code.
+@export("ui_push_events")
+pub fn ui_push_events(handle: u64, events: [u8]) -> i32 {
+    let taken = bloodui_web.box_take<DemoApp>(handle)
+    if taken is .Some(app) {
+        let res = try bloodui_web.WebSession.push_event_bytes(mut app.session, events)
+        let _ = bloodui_web.box_put<DemoApp>(handle, move app)
+        return match res {
+            .Ok(n) => n.to_i32(),
+            .Err(err) => bloodui_web.wire_error_code(err),
+        }
+    }
+    bloodui_web.ABI_INVALID_HANDLE
+}
+
+/// Runs one unified UI frame and encodes the `FramePacket`. Returns packet byte length (`0` on error).
+@export("ui_step")
+pub fn ui_step(handle: u64) -> u32 {
+    let taken = bloodui_web.box_take<DemoApp>(handle)
+    if taken is .Some(app) {
+        let res = provide { BrowserText } {
+            provide { WebTextEngine } {
+                try DemoApp.step(mut app)
+            }
+        }
+        let _ = bloodui_web.box_put<DemoApp>(handle, move app)
+        return match res {
+            .Ok(n) => n,
+            .Err(_) => 0u32,
+        }
+    }
+    0u32
+}
+
+/// Returns the byte length of the latest encoded `FramePacket` (`0` on invalid handle).
+@export("ui_output_len")
+pub fn ui_output_len(handle: u64) -> u32 {
+    let taken = bloodui_web.box_take<DemoApp>(handle)
+    if taken is .Some(app) {
+        let n = bloodui_web.WebSession.output_len(app.session)
+        let _ = bloodui_web.box_put<DemoApp>(handle, move app)
+        return n
+    }
+    0u32
+}
+
+/// Copies the latest encoded `FramePacket` into caller buffer `out` (zero `std.Unsafe`).
+@export("ui_read_output")
+pub fn ui_read_output(handle: u64, mut out: [u8]) -> u32 {
+    let taken = bloodui_web.box_take<DemoApp>(handle)
+    if taken is .Some(app) {
+        let copied = bloodui_web.WebSession.read_output(app.session, mut out)
+        let _ = bloodui_web.box_put<DemoApp>(handle, move app)
+        return copied
+    }
+    0u32
+}
+
+/// Destroys a live handle cleanly (`1` if dropped, `0` if invalid/already dropped).
+@export("ui_drop")
+pub fn ui_drop(handle: u64) -> u32 {
+    if bloodui_web.box_drop<DemoApp>(handle) { 1u32 } else { 0u32 }
+}
+
+/// Controlled trap hook for E2E verification of JS trap-discard-and-reinstantiate recovery.
+/// Traps ONLY when passed exact magic `0x54524150` (`"TRAP"`); otherwise returns `0`.
+@export("ui_trigger_trap_for_test")
+pub fn ui_trigger_trap_for_test(magic: u32) -> u32 {
+    if magic == 1414676816u32 {
+        assert false
+    }
+    0u32
+}

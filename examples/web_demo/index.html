@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>bloodui WebAssembly Host</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0e14;
+        --panel: #131823;
+        --border: #253047;
+        --text: #e6ecf8;
+        --muted: #93a1bc;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: var(--bg);
+        color: var(--text);
+        font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        height: 100%;
+        padding: 16px 24px 24px;
+        gap: 12px;
+      }
+      .toolbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        min-height: 36px;
+      }
+      .controls {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+      }
+      label {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      select,
+      button {
+        background: var(--panel);
+        color: var(--text);
+        border: 1px solid var(--border);
+        border-radius: 6px;
+        padding: 6px 10px;
+        font-size: 13px;
+        cursor: pointer;
+      }
+      select:hover,
+      button:hover {
+        border-color: #4f79d4;
+      }
+      .meta {
+        font-size: 13px;
+        color: var(--muted);
+      }
+      #app-stage {
+        position: relative;
+        flex: 1 1 auto;
+        min-height: 460px;
+        border: 1px solid var(--border);
+        border-radius: 12px;
+        overflow: hidden;
+        outline: none;
+        background: #0d1017;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="toolbar">
+        <div class="controls">
+          <label for="backend-select">Renderer</label>
+          <select id="backend-select">
+            <option value="auto" selected>Auto (WebGPU / Canvas2D)</option>
+            <option value="webgpu">WebGPU</option>
+            <option value="canvas2d">Canvas2D</option>
+          </select>
+          <button id="trap-btn" type="button">Test trap recovery</button>
+        </div>
+        <div class="meta" id="host-status">Loading WebAssembly module...</div>
+      </div>
+      <div id="app-stage" tabindex="0"></div>
+    </div>
+
+    <script type="module">
+      import { mountBloodUi } from "../../packages/bloodui_web/web/index.js";
+
+      const stage = document.getElementById("app-stage");
+      const statusEl = document.getElementById("host-status");
+      const backendSelect = document.getElementById("backend-select");
+      const trapBtn = document.getElementById("trap-btn");
+
+      let host = null;
+
+      function updateStatus(extra = "") {
+        if (!host) return;
+        const backend = host.renderer?.backendName ?? "unknown";
+        const suffix = extra ? ` — ${extra}` : "";
+        statusEl.textContent = `Backend: ${backend}  Recoveries: ${host.recoveryCount}${suffix}`;
+      }
+
+      async function boot(backend) {
+        if (host) {
+          host.destroy();
+          host = null;
+        }
+        statusEl.textContent = "Loading WebAssembly module...";
+        host = await mountBloodUi(stage, "./dist/web_demo.wasm", {
+          backend,
+          appLabel: "bloodui WebAssembly Demo",
+          onTrapRecovery: (_err, count) => {
+            updateStatus(`Recovered cleanly (#${count})`);
+          },
+        });
+        window.__blooduiHost = host;
+        updateStatus();
+      }
+
+      backendSelect.addEventListener("change", () => {
+        boot(backendSelect.value);
+      });
+
+      trapBtn.addEventListener("click", async () => {
+        if (!host) return;
+        await host.callTrappableForTest((exports) => {
+          exports.ui_trigger_trap_for_test(0x54524150);
+        });
+        updateStatus("Trap recovered");
+      });
+
+      boot("auto").catch((err) => {
+        statusEl.textContent = `Load error: ${err.message}`;
+        console.error(err);
+      });
+    </script>
+  </body>
+</html>

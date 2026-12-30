@@ -129,6 +129,8 @@ pub struct A11yNode {
     pub bounds: Rect
     pub name_index: u32
     pub value_index: u32
+    pub name_hash: u64
+    pub value_hash: u64
     pub focused: bool
     pub disabled: bool
 }

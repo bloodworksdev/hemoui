@@ -1,0 +1,647 @@
+namespace web_demo
+
+pub const SHORTCUT_TOGGLE_MODAL: u32 = 1u32
+pub const SHORTCUT_SAVE: u32 = 2u32
+
+@derive(Copy)
+pub struct DemoStyles {
+    pub canvas_bg: bloodui_core.StyleId
+    pub card: bloodui_core.StyleId
+    pub title: bloodui_core.StyleId
+    pub muted_label: bloodui_core.StyleId
+    pub primary_btn: bloodui_core.StyleId
+    pub secondary_btn: bloodui_core.StyleId
+    pub input: bloodui_core.StyleId
+    pub scroll_box: bloodui_core.StyleId
+    pub row_item: bloodui_core.StyleId
+    pub modal: bloodui_core.StyleId
+}
+
+/// Unified application state shared cleanly across Desktop, VM tests, and Web/WASM.
+pub struct DemoApp {
+    pub session: bloodui_web.WebSession
+    pub styles: DemoStyles
+    pub left_clicks: i64
+    pub right_clicks: u64
+    pub middle_clicks: u64
+    pub modal_open: bool
+    pub save_count: u64
+    pub timer_ticks: u64
+    pub http_in_flight: bool
+    pub http_status_line: str
+    pub submitted_note: str
+}
+
+priv fn build_styles(mut sheet: bloodui_core.StyleSheet) -> DemoStyles {
+    let canvas_bg = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule.plain(
+            bloodui_core.Color.rgb(13u8, 16u8, 23u8),
+            bloodui_core.Color.rgb(236u8, 240u8, 248u8),
+        ),
+    )
+
+    let card_base = bloodui_core.StateSlot.with_radius(
+        bloodui_core.StateSlot.with_border(
+            bloodui_core.StateSlot.with_fg(
+                bloodui_core.StateSlot.with_bg(
+                    bloodui_core.StateSlot.empty(),
+                    bloodui_core.Color.rgb(22u8, 27u8, 38u8),
+                ),
+                bloodui_core.Color.rgb(232u8, 237u8, 246u8),
+            ),
+            bloodui_core.Color.rgb(45u8, 55u8, 72u8),
+            1.0,
+        ),
+        10.0,
+    )
+    let card = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: card_base,
+            hover: bloodui_core.StateSlot.empty(),
+            active: bloodui_core.StateSlot.empty(),
+            focus_visible: bloodui_core.StateSlot.empty(),
+            disabled: bloodui_core.StateSlot.empty(),
+        },
+    )
+
+    let title = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule.plain(
+            bloodui_core.Color.transparent(),
+            bloodui_core.Color.rgb(245u8, 248u8, 255u8),
+        ),
+    )
+
+    let muted_label = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule.plain(
+            bloodui_core.Color.transparent(),
+            bloodui_core.Color.rgb(156u8, 168u8, 190u8),
+        ),
+    )
+
+    let primary_btn = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: bloodui_core.StateSlot.with_radius(
+                bloodui_core.StateSlot.with_border(
+                    bloodui_core.StateSlot.with_fg(
+                        bloodui_core.StateSlot.with_bg(
+                            bloodui_core.StateSlot.empty(),
+                            bloodui_core.Color.rgb(37u8, 99u8, 235u8),
+                        ),
+                        bloodui_core.Color.white(),
+                    ),
+                    bloodui_core.Color.rgb(59u8, 130u8, 246u8),
+                    1.0,
+                ),
+                8.0,
+            ),
+            hover: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.with_fg(
+                    bloodui_core.StateSlot.with_bg(
+                        bloodui_core.StateSlot.empty(),
+                        bloodui_core.Color.rgb(59u8, 130u8, 246u8),
+                    ),
+                    bloodui_core.Color.rgb(255u8, 255u8, 255u8),
+                ),
+                bloodui_core.Color.rgb(147u8, 197u8, 253u8),
+                2.0,
+            ),
+            active: bloodui_core.StateSlot.with_bg(
+                bloodui_core.StateSlot.empty(),
+                bloodui_core.Color.rgb(29u8, 78u8, 216u8),
+            ),
+            focus_visible: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.empty(),
+                bloodui_core.Color.rgb(250u8, 204u8, 21u8),
+                2.0,
+            ),
+            disabled: bloodui_core.StateSlot.with_opacity(bloodui_core.StateSlot.empty(), 0.45),
+        },
+    )
+
+    let secondary_btn = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: bloodui_core.StateSlot.with_radius(
+                bloodui_core.StateSlot.with_border(
+                    bloodui_core.StateSlot.with_fg(
+                        bloodui_core.StateSlot.with_bg(
+                            bloodui_core.StateSlot.empty(),
+                            bloodui_core.Color.rgb(30u8, 37u8, 52u8),
+                        ),
+                        bloodui_core.Color.rgb(218u8, 226u8, 240u8),
+                    ),
+                    bloodui_core.Color.rgb(56u8, 68u8, 92u8),
+                    1.0,
+                ),
+                8.0,
+            ),
+            hover: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.with_fg(
+                    bloodui_core.StateSlot.with_bg(
+                        bloodui_core.StateSlot.empty(),
+                        bloodui_core.Color.rgb(42u8, 52u8, 74u8),
+                    ),
+                    bloodui_core.Color.rgb(255u8, 255u8, 255u8),
+                ),
+                bloodui_core.Color.rgb(125u8, 165u8, 255u8),
+                1.5,
+            ),
+            active: bloodui_core.StateSlot.with_bg(
+                bloodui_core.StateSlot.empty(),
+                bloodui_core.Color.rgb(24u8, 30u8, 44u8),
+            ),
+            focus_visible: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.empty(),
+                bloodui_core.Color.rgb(250u8, 204u8, 21u8),
+                2.0,
+            ),
+            disabled: bloodui_core.StateSlot.with_opacity(bloodui_core.StateSlot.empty(), 0.45),
+        },
+    )
+
+    let input = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: bloodui_core.StateSlot.with_radius(
+                bloodui_core.StateSlot.with_border(
+                    bloodui_core.StateSlot.with_fg(
+                        bloodui_core.StateSlot.with_bg(
+                            bloodui_core.StateSlot.empty(),
+                            bloodui_core.Color.rgb(15u8, 20u8, 30u8),
+                        ),
+                        bloodui_core.Color.rgb(240u8, 245u8, 255u8),
+                    ),
+                    bloodui_core.Color.rgb(60u8, 74u8, 100u8),
+                    1.0,
+                ),
+                8.0,
+            ),
+            hover: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.empty(),
+                bloodui_core.Color.rgb(96u8, 128u8, 185u8),
+                1.5,
+            ),
+            active: bloodui_core.StateSlot.empty(),
+            focus_visible: bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.empty(),
+                bloodui_core.Color.rgb(96u8, 165u8, 250u8),
+                2.0,
+            ),
+            disabled: bloodui_core.StateSlot.with_opacity(bloodui_core.StateSlot.empty(), 0.45),
+        },
+    )
+
+    let scroll_box = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: bloodui_core.StateSlot.with_radius(
+                bloodui_core.StateSlot.with_border(
+                    bloodui_core.StateSlot.with_bg(
+                        bloodui_core.StateSlot.empty(),
+                        bloodui_core.Color.rgb(17u8, 22u8, 32u8),
+                    ),
+                    bloodui_core.Color.rgb(42u8, 52u8, 70u8),
+                    1.0,
+                ),
+                8.0,
+            ),
+            hover: bloodui_core.StateSlot.empty(),
+            active: bloodui_core.StateSlot.empty(),
+            focus_visible: bloodui_core.StateSlot.empty(),
+            disabled: bloodui_core.StateSlot.empty(),
+        },
+    )
+
+    let row_item = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: bloodui_core.StateSlot.with_radius(
+                bloodui_core.StateSlot.with_fg(
+                    bloodui_core.StateSlot.with_bg(
+                        bloodui_core.StateSlot.empty(),
+                        bloodui_core.Color.rgb(26u8, 33u8, 48u8),
+                    ),
+                    bloodui_core.Color.rgb(212u8, 222u8, 238u8),
+                ),
+                6.0,
+            ),
+            hover: bloodui_core.StateSlot.empty(),
+            active: bloodui_core.StateSlot.empty(),
+            focus_visible: bloodui_core.StateSlot.empty(),
+            disabled: bloodui_core.StateSlot.empty(),
+        },
+    )
+
+    let modal_base = bloodui_core.StateSlot.with_shadow(
+        bloodui_core.StateSlot.with_radius(
+            bloodui_core.StateSlot.with_border(
+                bloodui_core.StateSlot.with_fg(
+                    bloodui_core.StateSlot.with_bg(
+                        bloodui_core.StateSlot.empty(),
+                        bloodui_core.Color.rgb(26u8, 32u8, 46u8),
+                    ),
+                    bloodui_core.Color.rgb(245u8, 248u8, 255u8),
+                ),
+                bloodui_core.Color.rgb(96u8, 165u8, 250u8),
+                1.5,
+            ),
+            12.0,
+        ),
+        bloodui_core.Color.rgba(0u8, 0u8, 0u8, 140u8),
+        20.0,
+        10.0,
+    )
+    let modal = bloodui_core.StyleSheet.insert(
+        mut sheet,
+        move bloodui_core.StyleRule {
+            base: modal_base,
+            hover: bloodui_core.StateSlot.empty(),
+            active: bloodui_core.StateSlot.empty(),
+            focus_visible: bloodui_core.StateSlot.empty(),
+            disabled: bloodui_core.StateSlot.empty(),
+        },
+    )
+
+    DemoStyles {
+        canvas_bg: canvas_bg,
+        card: card,
+        title: title,
+        muted_label: muted_label,
+        primary_btn: primary_btn,
+        secondary_btn: secondary_btn,
+        input: input,
+        scroll_box: scroll_box,
+        row_item: row_item,
+        modal: modal,
+    }
+}
+
+pub fn DemoApp.new(width: f32, height: f32, scale: f32) -> DemoApp {
+    let session = bloodui_web.WebSession.new(width, height, scale)
+    let styles = build_styles(mut session.runtime.styles)
+
+    // Global shortcut 'm' (109) toggles modal when not typing; Ctrl+S overrides text input.
+    bloodui_core.UiRuntime.register_shortcut(
+        mut session.runtime,
+        bloodui_core.Shortcut {
+            id: SHORTCUT_TOGGLE_MODAL,
+            key: 109u32,
+            mods: bloodui_core.Modifiers.none(),
+            override_text_input: false,
+        },
+    )
+    bloodui_core.UiRuntime.register_shortcut(
+        mut session.runtime,
+        bloodui_core.Shortcut {
+            id: SHORTCUT_SAVE,
+            key: 115u32,
+            mods: bloodui_core.Modifiers.ctrl_only(),
+            override_text_input: true,
+        },
+    )
+
+    DemoApp {
+        session: session,
+        styles: styles,
+        left_clicks: 0,
+        right_clicks: 0u64,
+        middle_clicks: 0u64,
+        modal_open: false,
+        save_count: 0u64,
+        timer_ticks: 0u64,
+        http_in_flight: false,
+        http_status_line: "Idle — click Fetch API to test non-blocking fetch",
+        submitted_note: "",
+    }
+}
+
+priv fn trim_preview(text: str) -> str {
+    let cleaned = text.trim()
+    if cleaned.len() <= 72 {
+        return cleaned.clone()
+    }
+    let cut = cleaned.floor_char_boundary(72)
+    cleaned[0..cut].clone()
+}
+
+/// Steps the unified demo app by one frame and serializes the resulting `FramePacket`.
+pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { bloodui_core.TextEngine } fails { bloodui_core.UiError } {
+    // 1. Drain non-blocking HTTP deliveries and timer ticks
+    let deliveries = bloodui_web.WebSession.take_http_responses(mut app.session)
+    for i in 0..deliveries.len() {
+        app.http_in_flight = false
+        let st = deliveries[i].status
+        let body_txt = trim_preview(std.text.from_utf8_lossy(deliveries[i].body.view_of()))
+        if st == 0u32 {
+            app.http_status_line = "Network error: $body_txt"
+        } else {
+            app.http_status_line = "HTTP $st — $body_txt"
+        }
+    }
+
+    let timers = bloodui_web.WebSession.take_fired_timers(mut app.session)
+    app.timer_ticks += timers.len()
+
+    if bloodui_web.WebSession.take_shortcut(mut app.session) is .Some(sc) {
+        if sc == SHORTCUT_TOGGLE_MODAL {
+            app.modal_open = !app.modal_open
+        } else if sc == SHORTCUT_SAVE {
+            app.save_count += 1
+        }
+    }
+
+    let styles = app.styles
+    let left_clicks = app.left_clicks
+    let right_clicks = app.right_clicks
+    let middle_clicks = app.middle_clicks
+    let modal_open = app.modal_open
+    let save_count = app.save_count
+    let timer_ticks = app.timer_ticks
+    let http_in_flight = app.http_in_flight
+    let http_status_line = app.http_status_line.clone()
+    let submitted_note = app.submitted_note.clone()
+
+    let want_fetch = false
+    let want_timer = false
+
+    let out_len = bloodui_web.WebSession.step(mut app.session) { mut s =>
+        let state_changed = false
+        let vw = s.viewport.w
+        let vh = s.viewport.h
+        let content_w = bloodui_core.max_f32(320.0, vw - 48.0)
+
+        let _ = bloodui_core.UiRuntime.begin_frame(mut s.runtime, s.window, s.viewport)
+
+        let root_spec = bloodui_core.LayoutSpec.with_gap(
+            bloodui_core.LayoutSpec.with_pad(
+                bloodui_core.LayoutSpec.fixed(vw, vh),
+                bloodui_core.Edges.all(24.0),
+            ),
+            16.0,
+        )
+        let _ = bloodui_core.UiRuntime.column(mut s.runtime, 1u64, styles.canvas_bg, root_spec) { mut rt =>
+            let _ = bloodui_core.UiRuntime.label(
+                mut rt,
+                10u64,
+                "bloodui WebAssembly Host",
+                styles.title,
+                bloodui_core.LayoutSpec.fixed(content_w, 26.0),
+            )
+            let _ = bloodui_core.UiRuntime.label(
+                mut rt,
+                11u64,
+                "Count: $left_clicks  Right: $right_clicks  Middle: $middle_clicks  Saves: $save_count  Timers: $timer_ticks",
+                styles.muted_label,
+                bloodui_core.LayoutSpec.fixed(content_w, 22.0),
+            )
+
+            // Action row (left/right/middle click, async fetch, async timer, modal, disabled)
+            let row_spec = bloodui_core.LayoutSpec.with_gap(
+                bloodui_core.LayoutSpec.fixed(content_w, 40.0),
+                10.0,
+            )
+            let _ = bloodui_core.UiRuntime.row(mut rt, 20u64, bloodui_core.StyleId.default_id(), row_spec) { mut r =>
+                let btn_pad = bloodui_core.Edges.xy(14.0, 8.0)
+                let b_count = bloodui_core.UiRuntime.button(
+                    mut r,
+                    21u64,
+                    "Count (+1 / R-1)",
+                    styles.primary_btn,
+                    bloodui_core.LayoutSpec {
+                        align: bloodui_core.ALIGN_CENTER,
+                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(148.0, 38.0), btn_pad)
+                    },
+                    false,
+                )
+                if b_count.clicked {
+                    left_clicks += 1
+                    state_changed = true
+                }
+                if b_count.right_clicked {
+                    left_clicks -= 1
+                    right_clicks += 1
+                    state_changed = true
+                }
+                if b_count.middle_clicked {
+                    left_clicks = 0
+                    middle_clicks += 1
+                    state_changed = true
+                }
+
+                let fetch_label = if http_in_flight { "Fetching..." } else { "Fetch API" }
+                let b_fetch = bloodui_core.UiRuntime.button(
+                    mut r,
+                    22u64,
+                    fetch_label,
+                    styles.secondary_btn,
+                    bloodui_core.LayoutSpec {
+                        align: bloodui_core.ALIGN_CENTER,
+                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(118.0, 38.0), btn_pad)
+                    },
+                    http_in_flight,
+                )
+                if b_fetch.clicked {
+                    http_in_flight = true
+                    http_status_line = "Fetching /api/status..."
+                    want_fetch = true
+                    state_changed = true
+                }
+
+                let b_timer = bloodui_core.UiRuntime.button(
+                    mut r,
+                    23u64,
+                    "Timer 250ms",
+                    styles.secondary_btn,
+                    bloodui_core.LayoutSpec {
+                        align: bloodui_core.ALIGN_CENTER,
+                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(126.0, 38.0), btn_pad)
+                    },
+                    false,
+                )
+                if b_timer.clicked {
+                    want_timer = true
+                }
+
+                let b_modal = bloodui_core.UiRuntime.button(
+                    mut r,
+                    24u64,
+                    "Open Dialog",
+                    styles.secondary_btn,
+                    bloodui_core.LayoutSpec {
+                        align: bloodui_core.ALIGN_CENTER,
+                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(124.0, 38.0), btn_pad)
+                    },
+                    false,
+                )
+                if b_modal.clicked {
+                    modal_open = true
+                    state_changed = true
+                }
+
+                let _ = bloodui_core.UiRuntime.button(
+                    mut r,
+                    25u64,
+                    "Disabled",
+                    styles.secondary_btn,
+                    bloodui_core.LayoutSpec {
+                        align: bloodui_core.ALIGN_CENTER,
+                        ..bloodui_core.LayoutSpec.with_pad(bloodui_core.LayoutSpec.fixed(96.0, 38.0), btn_pad)
+                    },
+                    true,
+                )
+            }?
+
+            // Text input card (focus-first keyboard + IME + Ctrl+S override)
+            let input_card_spec = bloodui_core.LayoutSpec.with_gap(
+                bloodui_core.LayoutSpec.with_pad(
+                    bloodui_core.LayoutSpec.fixed(content_w, 108.0),
+                    bloodui_core.Edges.all(14.0),
+                ),
+                8.0,
+            )
+            let _ = bloodui_core.UiRuntime.column(mut rt, 30u64, styles.card, input_card_spec) { mut c =>
+                let inner_w = bloodui_core.max_f32(240.0, content_w - 28.0)
+                let inp = bloodui_core.UiRuntime.text_input(
+                    mut c,
+                    31u64,
+                    "Type text or IME (Enter submits, Ctrl+S saves)",
+                    styles.input,
+                    bloodui_core.LayoutSpec.with_pad(
+                        bloodui_core.LayoutSpec.fixed(inner_w, 38.0),
+                        bloodui_core.Edges.xy(12.0, 8.0),
+                    ),
+                    false,
+                )
+                if inp.submitted {
+                    submitted_note = bloodui_core.UiRuntime.text_value_of(c, inp.id)
+                    state_changed = true
+                }
+                let note_line = if submitted_note.is_empty() {
+                    http_status_line.clone()
+                } else {
+                    "Submitted: $submitted_note  |  $http_status_line"
+                }
+                let _ = bloodui_core.UiRuntime.label(
+                    mut c,
+                    32u64,
+                    note_line,
+                    styles.muted_label,
+                    bloodui_core.LayoutSpec.fixed(inner_w, 24.0),
+                )
+            }?
+
+            // 2D ScrollView proving clipped paint + wheel deltaX/deltaY
+            let scroll_h = bloodui_core.max_f32(140.0, vh - 296.0)
+            let sv_spec = bloodui_core.LayoutSpec.with_gap(
+                bloodui_core.LayoutSpec.with_pad(
+                    bloodui_core.LayoutSpec.fixed(content_w, scroll_h),
+                    bloodui_core.Edges.all(12.0),
+                ),
+                8.0,
+            )
+            let _ = bloodui_core.UiRuntime.scroll_view(mut rt, 40u64, styles.scroll_box, sv_spec) { mut sv =>
+                let row_w = bloodui_core.max_f32(content_w + 180.0, 760.0)
+                for idx in 1u64..=10u64 {
+                    let _ = bloodui_core.UiRuntime.label(
+                        mut sv,
+                        100u64 + idx,
+                        "Retained row $idx — wheel vertical/horizontal scroll inside clipped ScrollView",
+                        styles.row_item,
+                        bloodui_core.LayoutSpec.with_pad(
+                            bloodui_core.LayoutSpec.fixed(row_w, 34.0),
+                            bloodui_core.Edges.xy(12.0, 6.0),
+                        ),
+                    )
+                }
+            }?
+
+            if modal_open {
+                let modal_spec = bloodui_core.LayoutSpec {
+                    align: bloodui_core.ALIGN_CENTER,
+                    ..bloodui_core.LayoutSpec.with_pad(
+                        bloodui_core.LayoutSpec.fixed(430.0, 168.0),
+                        bloodui_core.Edges.all(20.0),
+                    )
+                }
+                let ov = bloodui_core.UiRuntime.overlay(
+                    mut rt,
+                    50u64,
+                    bloodui_core.OverlayOptions.modal(100),
+                    styles.modal,
+                    modal_spec,
+                ) { mut o =>
+                    let col_spec = bloodui_core.LayoutSpec.with_gap(
+                        bloodui_core.LayoutSpec.fixed(390.0, 128.0),
+                        12.0,
+                    )
+                    let _ = bloodui_core.UiRuntime.column(mut o, 54u64, bloodui_core.StyleId.default_id(), col_spec) { mut mc =>
+                        let _ = bloodui_core.UiRuntime.label(
+                            mut mc,
+                            51u64,
+                            "Modal Dialog (Escape or click outside)",
+                            styles.title,
+                            bloodui_core.LayoutSpec.fixed(390.0, 24.0),
+                        )
+                        let _ = bloodui_core.UiRuntime.label(
+                            mut mc,
+                            52u64,
+                            "Mirrored into DOM as role=dialog aria-modal=true",
+                            styles.muted_label,
+                            bloodui_core.LayoutSpec.fixed(390.0, 22.0),
+                        )
+                        let close_btn = bloodui_core.UiRuntime.button(
+                            mut mc,
+                            53u64,
+                            "Close Dialog",
+                            styles.primary_btn,
+                            bloodui_core.LayoutSpec {
+                                align: bloodui_core.ALIGN_CENTER,
+                                ..bloodui_core.LayoutSpec.with_pad(
+                                    bloodui_core.LayoutSpec.fixed(132.0, 36.0),
+                                    bloodui_core.Edges.xy(12.0, 6.0),
+                                )
+                            },
+                            false,
+                        )
+                        if close_btn.clicked {
+                            modal_open = false
+                            state_changed = true
+                        }
+                    }?
+                }?
+                if ov.dismissed {
+                    modal_open = false
+                    state_changed = true
+                }
+            }
+        }?
+
+        bloodui_core.UiRuntime.end_frame(mut s.runtime)?
+
+        if want_fetch {
+            want_fetch = false
+            let _ = bloodui_web.WebSession.fetch(mut s, "GET", "/api/status")
+        }
+        if want_timer {
+            want_timer = false
+            let _ = bloodui_web.WebSession.schedule_timer(mut s, 250u64)
+        }
+        state_changed
+    }?
+
+    app.left_clicks = left_clicks
+    app.right_clicks = right_clicks
+    app.middle_clicks = middle_clicks
+    app.modal_open = modal_open
+    app.save_count = save_count
+    app.timer_ticks = timer_ticks
+    app.http_in_flight = http_in_flight
+    app.http_status_line = http_status_line
+    app.submitted_note = submitted_note
+    out_len
+}

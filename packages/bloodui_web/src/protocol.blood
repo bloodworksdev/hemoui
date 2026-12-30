@@ -1,0 +1,893 @@
+namespace bloodui_web
+
+/// ASCII `"BUIW"` encoded little-endian (`0x57495542`).
+pub const PROTOCOL_MAGIC: u32 = 1464423746u32
+pub const PROTOCOL_VERSION: u16 = 1u16
+
+/// Hard defensive caps against malformed/adversarial binary payloads.
+pub const MAX_EVENTS_PER_BATCH: u32 = 1024u32
+pub const MAX_TEXT_BYTES: u32 = 65536u32
+pub const MAX_HTTP_BODY_BYTES: u32 = 4194304u32
+
+/// EventBatch header flags.
+pub const BATCH_FLAG_RESYNC_A11Y: u16 = 1u16
+
+/// FramePacket header flags.
+pub const FRAME_FLAG_FULL_A11Y_RESET: u16 = 1u16
+pub const FRAME_FLAG_IME_ACTIVE: u16 = 2u16
+pub const FRAME_FLAG_NEEDS_REDRAW: u16 = 4u16
+
+/// Event tags (JS -> Wasm).
+pub const EV_WINDOW_RESIZED: u8 = 0u8
+pub const EV_POINTER_MOVE: u8 = 1u8
+pub const EV_POINTER_DOWN: u8 = 2u8
+pub const EV_POINTER_UP: u8 = 3u8
+pub const EV_SCROLL: u8 = 4u8
+pub const EV_KEY_DOWN: u8 = 5u8
+pub const EV_IME_PREEDIT: u8 = 6u8
+pub const EV_IME_COMMIT: u8 = 7u8
+pub const EV_IME_CANCEL: u8 = 8u8
+pub const EV_HTTP_RESPONSE: u8 = 9u8
+pub const EV_TIMER_FIRED: u8 = 10u8
+
+/// MouseButton wire tags.
+pub const BTN_LEFT: u8 = 0u8
+pub const BTN_RIGHT: u8 = 1u8
+pub const BTN_MIDDLE: u8 = 2u8
+pub const BTN_X1: u8 = 3u8
+pub const BTN_X2: u8 = 4u8
+
+/// KeyCode wire tags.
+pub const KEY_CHARACTER: u8 = 0u8
+pub const KEY_ENTER: u8 = 1u8
+pub const KEY_ESCAPE: u8 = 2u8
+pub const KEY_TAB: u8 = 3u8
+pub const KEY_BACKSPACE: u8 = 4u8
+pub const KEY_DELETE: u8 = 5u8
+pub const KEY_LEFT: u8 = 6u8
+pub const KEY_RIGHT: u8 = 7u8
+pub const KEY_UP: u8 = 8u8
+pub const KEY_DOWN: u8 = 9u8
+pub const KEY_HOME: u8 = 10u8
+pub const KEY_END: u8 = 11u8
+
+/// RenderOp wire tags (Wasm -> JS).
+pub const OP_SHADOW_RECT: u8 = 0u8
+pub const OP_FILL_RECT: u8 = 1u8
+pub const OP_STROKE_RECT: u8 = 2u8
+pub const OP_PUSH_CLIP: u8 = 3u8
+pub const OP_POP_CLIP: u8 = 4u8
+pub const OP_DRAW_TEXT: u8 = 5u8
+
+/// A11yDelta wire tags (Wasm -> JS).
+pub const A11Y_UPSERT: u8 = 0u8
+pub const A11Y_REMOVE: u8 = 1u8
+pub const A11Y_FOCUS_CHANGED: u8 = 2u8
+
+/// HostCmd wire tags (Wasm -> JS).
+pub const CMD_SET_CURSOR: u8 = 0u8
+pub const CMD_SET_CLIPBOARD: u8 = 1u8
+pub const CMD_SET_IME_AREA: u8 = 2u8
+pub const CMD_HTTP_REQUEST: u8 = 3u8
+pub const CMD_SET_TIMER: u8 = 4u8
+pub const CMD_REQUEST_REDRAW: u8 = 5u8
+
+/// CursorIcon wire tags.
+pub const CURSOR_DEFAULT: u8 = 0u8
+pub const CURSOR_POINTER: u8 = 1u8
+pub const CURSOR_TEXT: u8 = 2u8
+pub const CURSOR_NOT_ALLOWED: u8 = 3u8
+
+@derive(Copy, Eq)
+pub enum WireError {
+    BadMagic
+    UnsupportedVersion
+    Truncated
+    TrailingBytes
+    InvalidTag
+    InvalidUtf8
+    NonFiniteFloat
+    LimitExceeded
+}
+
+@derive(Copy, Eq)
+pub struct EventBatchHeader {
+    pub flags: u16
+    pub event_count: u32
+}
+
+@derive(Copy, Eq)
+pub struct FramePacketHeader {
+    pub flags: u16
+    pub frame_number: u64
+    pub layout_passes: u64
+    pub window: bloodui_core.WindowId
+    pub focused: bloodui_core.NodeId
+    pub viewport: bloodui_core.Size
+}
+
+@derive(Copy, Eq)
+pub struct FrameEncodeOptions {
+    pub full_a11y_reset: bool
+    pub needs_redraw: bool
+}
+
+pub fn FrameEncodeOptions.incremental() -> FrameEncodeOptions {
+    FrameEncodeOptions { full_a11y_reset: false, needs_redraw: false }
+}
+
+/// Decoded `FramePacket` view for deterministic Blood roundtrip & property tests.
+pub struct DecodedFrame {
+    pub header: FramePacketHeader
+    pub render_strings: Vec<str>
+    pub render_ops: Vec<bloodui_core.RenderOp>
+    pub a11y_strings: Vec<str>
+    pub a11y_deltas: Vec<bloodui_core.A11yDelta>
+    pub cmds: Vec<bloodui_core.HostCmd>
+}
+
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(v.to_bits())
+}
+
+priv fn push_color(mut out: std.bytes.Bytes, c: bloodui_core.Color) {
+    out.push_byte(c.r)
+    out.push_byte(c.g)
+    out.push_byte(c.b)
+    out.push_byte(c.a)
+}
+
+priv fn push_rect(mut out: std.bytes.Bytes, r: bloodui_core.Rect) {
+    push_f32_le(mut out, r.x)
+    push_f32_le(mut out, r.y)
+    push_f32_le(mut out, r.w)
+    push_f32_le(mut out, r.h)
+}
+
+priv fn push_len_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_u32_le(s.len().to_u32())
+    out.push_str(s)
+}
+
+priv fn read_u8(mut r: std.bytes.Reader) -> u8 fails { WireError } {
+    if r.u8() is .Some(v) { return v }
+    fail WireError.Truncated
+}
+
+priv fn read_u16(mut r: std.bytes.Reader) -> u16 fails { WireError } {
+    if r.u16_le() is .Some(v) { return v }
+    fail WireError.Truncated
+}
+
+priv fn read_u32(mut r: std.bytes.Reader) -> u32 fails { WireError } {
+    if r.u32_le() is .Some(v) { return v }
+    fail WireError.Truncated
+}
+
+priv fn read_u64(mut r: std.bytes.Reader) -> u64 fails { WireError } {
+    if r.u64_le() is .Some(v) { return v }
+    fail WireError.Truncated
+}
+
+priv fn read_f32(mut r: std.bytes.Reader) -> f32 fails { WireError } {
+    let bits = read_u32(mut r)?
+    let v = std.f32.from_bits(bits)
+    if !v.is_finite() {
+        fail WireError.NonFiniteFloat
+    }
+    v
+}
+
+priv fn read_color(mut r: std.bytes.Reader) -> bloodui_core.Color fails { WireError } {
+    let cr = read_u8(mut r)?
+    let cg = read_u8(mut r)?
+    let cb = read_u8(mut r)?
+    let ca = read_u8(mut r)?
+    bloodui_core.Color { r: cr, g: cg, b: cb, a: ca }
+}
+
+priv fn read_rect(mut r: std.bytes.Reader) -> bloodui_core.Rect fails { WireError } {
+    let x = read_f32(mut r)?
+    let y = read_f32(mut r)?
+    let w = read_f32(mut r)?
+    let h = read_f32(mut r)?
+    bloodui_core.Rect { x: x, y: y, w: w, h: h }
+}
+
+priv fn read_len_str(mut r: std.bytes.Reader, max_len: u32) -> str fails { WireError } {
+    let n = read_u32(mut r)?
+    if n > max_len {
+        fail WireError.LimitExceeded
+    }
+    let slice = if r.take(n.to_u64()) is .Some(s) { s } else { fail WireError.Truncated }
+    std.text.from_utf8_slice(slice) catch {
+        std.Malformed { .. } => fail WireError.InvalidUtf8,
+    }
+}
+
+pub fn encode_modifiers(mods: bloodui_core.Modifiers) -> u8 {
+    let bits: u8 = 0u8
+    if mods.shift { bits = bits | 1u8 }
+    if mods.ctrl { bits = bits | 2u8 }
+    if mods.alt { bits = bits | 4u8 }
+    if mods.meta { bits = bits | 8u8 }
+    bits
+}
+
+pub fn decode_modifiers(bits: u8) -> bloodui_core.Modifiers {
+    bloodui_core.Modifiers {
+        shift: (bits & 1u8) != 0u8,
+        ctrl: (bits & 2u8) != 0u8,
+        alt: (bits & 4u8) != 0u8,
+        meta: (bits & 8u8) != 0u8,
+    }
+}
+
+pub fn encode_mouse_button(btn: bloodui_core.MouseButton) -> u8 {
+    match btn {
+        .Left => BTN_LEFT,
+        .Right => BTN_RIGHT,
+        .Middle => BTN_MIDDLE,
+        .X1 => BTN_X1,
+        .X2 => BTN_X2,
+    }
+}
+
+pub fn decode_mouse_button(tag: u8) -> bloodui_core.MouseButton fails { WireError } {
+    if tag == BTN_LEFT { return .Left }
+    if tag == BTN_RIGHT { return .Right }
+    if tag == BTN_MIDDLE { return .Middle }
+    if tag == BTN_X1 { return .X1 }
+    if tag == BTN_X2 { return .X2 }
+    fail WireError.InvalidTag
+}
+
+pub fn encode_cursor(cursor: bloodui_core.CursorIcon) -> u8 {
+    match cursor {
+        .Default => CURSOR_DEFAULT,
+        .Pointer => CURSOR_POINTER,
+        .Text => CURSOR_TEXT,
+        .NotAllowed => CURSOR_NOT_ALLOWED,
+    }
+}
+
+pub fn decode_cursor(tag: u8) -> bloodui_core.CursorIcon fails { WireError } {
+    if tag == CURSOR_DEFAULT { return .Default }
+    if tag == CURSOR_POINTER { return .Pointer }
+    if tag == CURSOR_TEXT { return .Text }
+    if tag == CURSOR_NOT_ALLOWED { return .NotAllowed }
+    fail WireError.InvalidTag
+}
+
+priv fn encode_key(key: bloodui_core.KeyCode) -> (u8, u32) {
+    match key {
+        .Character { ch } => (KEY_CHARACTER, ch),
+        .Enter => (KEY_ENTER, 0u32),
+        .Escape => (KEY_ESCAPE, 0u32),
+        .Tab => (KEY_TAB, 0u32),
+        .Backspace => (KEY_BACKSPACE, 0u32),
+        .Delete => (KEY_DELETE, 0u32),
+        .Left => (KEY_LEFT, 0u32),
+        .Right => (KEY_RIGHT, 0u32),
+        .Up => (KEY_UP, 0u32),
+        .Down => (KEY_DOWN, 0u32),
+        .Home => (KEY_HOME, 0u32),
+        .End => (KEY_END, 0u32),
+    }
+}
+
+priv fn decode_key(tag: u8, ch: u32) -> bloodui_core.KeyCode fails { WireError } {
+    if tag == KEY_CHARACTER {
+        if ch > 1114111u32 || (ch >= 55296u32 && ch <= 57343u32) {
+            fail WireError.InvalidUtf8
+        }
+        return .Character { ch: ch }
+    }
+    if tag == KEY_ENTER { return .Enter }
+    if tag == KEY_ESCAPE { return .Escape }
+    if tag == KEY_TAB { return .Tab }
+    if tag == KEY_BACKSPACE { return .Backspace }
+    if tag == KEY_DELETE { return .Delete }
+    if tag == KEY_LEFT { return .Left }
+    if tag == KEY_RIGHT { return .Right }
+    if tag == KEY_UP { return .Up }
+    if tag == KEY_DOWN { return .Down }
+    if tag == KEY_HOME { return .Home }
+    if tag == KEY_END { return .End }
+    fail WireError.InvalidTag
+}
+
+/// Encodes a batch of `HostEvent`s into binary wire protocol v1 (used in tests & native bridges).
+pub fn encode_event_batch(events: [bloodui_core.HostEvent], flags: u16, mut out: std.bytes.Bytes) {
+    out.clear()
+    out.push_u32_le(PROTOCOL_MAGIC)
+    out.push_u16_le(PROTOCOL_VERSION)
+    out.push_u16_le(flags)
+    out.push_u32_le(events.len().to_u32())
+
+    for i in 0..events.len() {
+        match events[i] {
+            .WindowResized { window, size, scale } => {
+                out.push_byte(EV_WINDOW_RESIZED)
+                out.push_u32_le(window.raw)
+                push_f32_le(mut out, size.w)
+                push_f32_le(mut out, size.h)
+                push_f32_le(mut out, scale)
+            },
+            .PointerMove { window, pos, mods } => {
+                out.push_byte(EV_POINTER_MOVE)
+                out.push_u32_le(window.raw)
+                push_f32_le(mut out, pos.x)
+                push_f32_le(mut out, pos.y)
+                out.push_byte(encode_modifiers(mods))
+            },
+            .PointerDown { window, pos, button, click_count, mods } => {
+                out.push_byte(EV_POINTER_DOWN)
+                out.push_u32_le(window.raw)
+                push_f32_le(mut out, pos.x)
+                push_f32_le(mut out, pos.y)
+                out.push_byte(encode_mouse_button(button))
+                out.push_byte(click_count)
+                out.push_byte(encode_modifiers(mods))
+            },
+            .PointerUp { window, pos, button, mods } => {
+                out.push_byte(EV_POINTER_UP)
+                out.push_u32_le(window.raw)
+                push_f32_le(mut out, pos.x)
+                push_f32_le(mut out, pos.y)
+                out.push_byte(encode_mouse_button(button))
+                out.push_byte(encode_modifiers(mods))
+            },
+            .Scroll { window, pos, dx, dy, mods } => {
+                out.push_byte(EV_SCROLL)
+                out.push_u32_le(window.raw)
+                push_f32_le(mut out, pos.x)
+                push_f32_le(mut out, pos.y)
+                push_f32_le(mut out, dx)
+                push_f32_le(mut out, dy)
+                out.push_byte(encode_modifiers(mods))
+            },
+            .KeyDown { window, key, mods, repeat } => {
+                out.push_byte(EV_KEY_DOWN)
+                out.push_u32_le(window.raw)
+                let (ktag, kch) = encode_key(key)
+                out.push_byte(ktag)
+                out.push_u32_le(kch)
+                out.push_byte(encode_modifiers(mods))
+                out.push_byte(if repeat { 1u8 } else { 0u8 })
+            },
+            .ImePreedit { window, text, cursor_byte } => {
+                out.push_byte(EV_IME_PREEDIT)
+                out.push_u32_le(window.raw)
+                out.push_u32_le(cursor_byte.to_u32())
+                push_len_str(mut out, text)
+            },
+            .ImeCommit { window, text } => {
+                out.push_byte(EV_IME_COMMIT)
+                out.push_u32_le(window.raw)
+                push_len_str(mut out, text)
+            },
+            .ImeCancel { window } => {
+                out.push_byte(EV_IME_CANCEL)
+                out.push_u32_le(window.raw)
+            },
+            .HttpResponse { req_id, status, body } => {
+                out.push_byte(EV_HTTP_RESPONSE)
+                out.push_u64_le(req_id)
+                out.push_u32_le(status)
+                out.push_u32_le(body.len().to_u32())
+                out.push_bytes(body.view_of())
+            },
+            .TimerFired { timer_id } => {
+                out.push_byte(EV_TIMER_FIRED)
+                out.push_u64_le(timer_id)
+            },
+        }
+    }
+}
+
+/// Decodes a validated `EventBatch` from wire bytes into `out` (reusing `out`'s allocation).
+pub fn decode_event_batch(data: [u8], mut out: Vec<bloodui_core.HostEvent>) -> EventBatchHeader fails { WireError } {
+    out.clear()
+    let r = std.bytes.Reader.new(data)
+    let magic = read_u32(mut r)?
+    if magic != PROTOCOL_MAGIC {
+        fail WireError.BadMagic
+    }
+    let version = read_u16(mut r)?
+    if version != PROTOCOL_VERSION {
+        fail WireError.UnsupportedVersion
+    }
+    let flags = read_u16(mut r)?
+    let count = read_u32(mut r)?
+    if count > MAX_EVENTS_PER_BATCH {
+        fail WireError.LimitExceeded
+    }
+
+    for _ in 0..count.to_u64() {
+        let tag = read_u8(mut r)?
+        if tag == EV_WINDOW_RESIZED {
+            let win = read_u32(mut r)?
+            let w = read_f32(mut r)?
+            let h = read_f32(mut r)?
+            let scale = read_f32(mut r)?
+            if w < 0.0 || h < 0.0 || scale <= 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            out.push(bloodui_core.HostEvent.WindowResized {
+                window: bloodui_core.WindowId { raw: win },
+                size: bloodui_core.Size { w: w, h: h },
+                scale: scale,
+            })
+        } else if tag == EV_POINTER_MOVE {
+            let win = read_u32(mut r)?
+            let x = read_f32(mut r)?
+            let y = read_f32(mut r)?
+            let mods = decode_modifiers(read_u8(mut r)?)
+            out.push(bloodui_core.HostEvent.PointerMove {
+                window: bloodui_core.WindowId { raw: win },
+                pos: bloodui_core.Point { x: x, y: y },
+                mods: mods,
+            })
+        } else if tag == EV_POINTER_DOWN {
+            let win = read_u32(mut r)?
+            let x = read_f32(mut r)?
+            let y = read_f32(mut r)?
+            let btn = decode_mouse_button(read_u8(mut r)?)?
+            let clicks = read_u8(mut r)?
+            let mods = decode_modifiers(read_u8(mut r)?)
+            out.push(bloodui_core.HostEvent.PointerDown {
+                window: bloodui_core.WindowId { raw: win },
+                pos: bloodui_core.Point { x: x, y: y },
+                button: btn,
+                click_count: clicks,
+                mods: mods,
+            })
+        } else if tag == EV_POINTER_UP {
+            let win = read_u32(mut r)?
+            let x = read_f32(mut r)?
+            let y = read_f32(mut r)?
+            let btn = decode_mouse_button(read_u8(mut r)?)?
+            let mods = decode_modifiers(read_u8(mut r)?)
+            out.push(bloodui_core.HostEvent.PointerUp {
+                window: bloodui_core.WindowId { raw: win },
+                pos: bloodui_core.Point { x: x, y: y },
+                button: btn,
+                mods: mods,
+            })
+        } else if tag == EV_SCROLL {
+            let win = read_u32(mut r)?
+            let x = read_f32(mut r)?
+            let y = read_f32(mut r)?
+            let dx = read_f32(mut r)?
+            let dy = read_f32(mut r)?
+            let mods = decode_modifiers(read_u8(mut r)?)
+            out.push(bloodui_core.HostEvent.Scroll {
+                window: bloodui_core.WindowId { raw: win },
+                pos: bloodui_core.Point { x: x, y: y },
+                dx: dx,
+                dy: dy,
+                mods: mods,
+            })
+        } else if tag == EV_KEY_DOWN {
+            let win = read_u32(mut r)?
+            let ktag = read_u8(mut r)?
+            let kch = read_u32(mut r)?
+            let key = decode_key(ktag, kch)?
+            let mods = decode_modifiers(read_u8(mut r)?)
+            let rep_byte = read_u8(mut r)?
+            out.push(bloodui_core.HostEvent.KeyDown {
+                window: bloodui_core.WindowId { raw: win },
+                key: key,
+                mods: mods,
+                repeat: rep_byte != 0u8,
+            })
+        } else if tag == EV_IME_PREEDIT {
+            let win = read_u32(mut r)?
+            let cursor_b = read_u32(mut r)?.to_u64()
+            let text = read_len_str(mut r, MAX_TEXT_BYTES)?
+            let clamped = if cursor_b > text.len() { text.len() } else { cursor_b }
+            out.push(bloodui_core.HostEvent.ImePreedit {
+                window: bloodui_core.WindowId { raw: win },
+                text: text,
+                cursor_byte: clamped,
+            })
+        } else if tag == EV_IME_COMMIT {
+            let win = read_u32(mut r)?
+            let text = read_len_str(mut r, MAX_TEXT_BYTES)?
+            out.push(bloodui_core.HostEvent.ImeCommit {
+                window: bloodui_core.WindowId { raw: win },
+                text: text,
+            })
+        } else if tag == EV_IME_CANCEL {
+            let win = read_u32(mut r)?
+            out.push(bloodui_core.HostEvent.ImeCancel {
+                window: bloodui_core.WindowId { raw: win },
+            })
+        } else if tag == EV_HTTP_RESPONSE {
+            let req_id = read_u64(mut r)?
+            let status = read_u32(mut r)?
+            let body_len = read_u32(mut r)?
+            if body_len > MAX_HTTP_BODY_BYTES {
+                fail WireError.LimitExceeded
+            }
+            let raw = if r.take(body_len.to_u64()) is .Some(s) { s } else { fail WireError.Truncated }
+            out.push(bloodui_core.HostEvent.HttpResponse {
+                req_id: req_id,
+                status: status,
+                body: raw.to_vec(),
+            })
+        } else if tag == EV_TIMER_FIRED {
+            let timer_id = read_u64(mut r)?
+            out.push(bloodui_core.HostEvent.TimerFired { timer_id: timer_id })
+        } else {
+            fail WireError.InvalidTag
+        }
+    }
+
+    if r.remaining() != 0 {
+        fail WireError.TrailingBytes
+    }
+    EventBatchHeader { flags: flags, event_count: count }
+}
+
+priv fn push_a11y_node_upsert(mut out: std.bytes.Bytes, node: bloodui_core.A11yNode) {
+    out.push_byte(A11Y_UPSERT)
+    out.push_u32_le(node.id.index)
+    out.push_u32_le(node.id.generation)
+    out.push_u32_le(node.parent.index)
+    out.push_u32_le(node.parent.generation)
+    out.push_byte(node.role)
+    let flags: u8 = 0u8
+    if node.focused { flags = flags | 1u8 }
+    if node.disabled { flags = flags | 2u8 }
+    out.push_byte(flags)
+    push_rect(mut out, node.bounds)
+    out.push_u32_le(node.name_index)
+    out.push_u32_le(node.value_index)
+}
+
+/// Encodes `rt`'s current `RenderList`, `A11yDelta` (or full A11y snapshot when `options.full_a11y_reset`
+/// is true), and `pending_cmds` into a compact little-endian `FramePacket` inside `out`.
+pub fn encode_frame_packet(
+    rt: bloodui_core.UiRuntime,
+    viewport: bloodui_core.Size,
+    options: FrameEncodeOptions,
+    mut out: std.bytes.Bytes,
+) {
+    out.clear()
+
+    let flags: u16 = 0u16
+    if options.full_a11y_reset { flags = flags | FRAME_FLAG_FULL_A11Y_RESET }
+    if rt.ime_active { flags = flags | FRAME_FLAG_IME_ACTIVE }
+    if options.needs_redraw { flags = flags | FRAME_FLAG_NEEDS_REDRAW }
+
+    // 44-byte header
+    out.push_u32_le(PROTOCOL_MAGIC)
+    out.push_u16_le(PROTOCOL_VERSION)
+    out.push_u16_le(flags)
+    out.push_u64_le(rt.frame_number)
+    out.push_u64_le(bloodui_core.UiRuntime.layout_pass_count(rt))
+    out.push_u32_le(rt.render_list.window.raw)
+    out.push_u32_le(rt.focused.index)
+    out.push_u32_le(rt.focused.generation)
+    push_f32_le(mut out, viewport.w)
+    push_f32_le(mut out, viewport.h)
+
+    // Section 1: Render string table
+    out.push_u32_le(rt.render_list.strings.len().to_u32())
+    for i in 0..rt.render_list.strings.len() {
+        push_len_str(mut out, rt.render_list.strings[i])
+    }
+
+    // Section 2: Render ops
+    out.push_u32_le(rt.render_list.ops.len().to_u32())
+    for i in 0..rt.render_list.ops.len() {
+        match rt.render_list.ops[i] {
+            .ShadowRect { rect, color, blur, offset_y, radius } => {
+                out.push_byte(OP_SHADOW_RECT)
+                push_rect(mut out, rect)
+                push_color(mut out, color)
+                push_f32_le(mut out, blur)
+                push_f32_le(mut out, offset_y)
+                push_f32_le(mut out, radius)
+            },
+            .FillRect { rect, color, radius } => {
+                out.push_byte(OP_FILL_RECT)
+                push_rect(mut out, rect)
+                push_color(mut out, color)
+                push_f32_le(mut out, radius)
+            },
+            .StrokeRect { rect, color, width, radius } => {
+                out.push_byte(OP_STROKE_RECT)
+                push_rect(mut out, rect)
+                push_color(mut out, color)
+                push_f32_le(mut out, width)
+                push_f32_le(mut out, radius)
+            },
+            .PushClip { rect } => {
+                out.push_byte(OP_PUSH_CLIP)
+                push_rect(mut out, rect)
+            },
+            .PopClip => {
+                out.push_byte(OP_POP_CLIP)
+            },
+            .DrawText { rect, text_index, color, align } => {
+                out.push_byte(OP_DRAW_TEXT)
+                push_rect(mut out, rect)
+                out.push_u32_le(text_index)
+                push_color(mut out, color)
+                out.push_byte(align)
+            },
+        }
+    }
+
+    // Section 3: A11y string table
+    out.push_u32_le(rt.a11y_strings.len().to_u32())
+    for i in 0..rt.a11y_strings.len() {
+        push_len_str(mut out, rt.a11y_strings[i])
+    }
+
+    // Section 4: A11y deltas (or full snapshot on initial mount / resync after trap recovery)
+    if options.full_a11y_reset {
+        let extra_focus: u64 = if bloodui_core.NodeId.is_some(rt.focused) { 1 } else { 0 }
+        out.push_u32_le((rt.a11y_nodes.len() + extra_focus).to_u32())
+        for i in 0..rt.a11y_nodes.len() {
+            push_a11y_node_upsert(mut out, rt.a11y_nodes[i])
+        }
+        if bloodui_core.NodeId.is_some(rt.focused) {
+            out.push_byte(A11Y_FOCUS_CHANGED)
+            out.push_u32_le(rt.focused.index)
+            out.push_u32_le(rt.focused.generation)
+        }
+    } else {
+        out.push_u32_le(rt.a11y_deltas.len().to_u32())
+        for i in 0..rt.a11y_deltas.len() {
+            match rt.a11y_deltas[i] {
+                .Upsert { node } => {
+                    push_a11y_node_upsert(mut out, node)
+                },
+                .Remove { id } => {
+                    out.push_byte(A11Y_REMOVE)
+                    out.push_u32_le(id.index)
+                    out.push_u32_le(id.generation)
+                },
+                .FocusChanged { id } => {
+                    out.push_byte(A11Y_FOCUS_CHANGED)
+                    out.push_u32_le(id.index)
+                    out.push_u32_le(id.generation)
+                },
+            }
+        }
+    }
+
+    // Section 5: Host commands
+    out.push_u32_le(rt.pending_cmds.len().to_u32())
+    for i in 0..rt.pending_cmds.len() {
+        match rt.pending_cmds[i] {
+            .SetCursor { window, cursor } => {
+                out.push_byte(CMD_SET_CURSOR)
+                out.push_u32_le(window.raw)
+                out.push_byte(encode_cursor(cursor))
+            },
+            .SetClipboard { text } => {
+                out.push_byte(CMD_SET_CLIPBOARD)
+                push_len_str(mut out, text)
+            },
+            .SetImeArea { window, rect } => {
+                out.push_byte(CMD_SET_IME_AREA)
+                out.push_u32_le(window.raw)
+                push_rect(mut out, rect)
+            },
+            .HttpRequest { req_id, method, url } => {
+                out.push_byte(CMD_HTTP_REQUEST)
+                out.push_u64_le(req_id)
+                push_len_str(mut out, method)
+                push_len_str(mut out, url)
+            },
+            .SetTimer { timer_id, delay_ms } => {
+                out.push_byte(CMD_SET_TIMER)
+                out.push_u64_le(timer_id)
+                out.push_u64_le(delay_ms)
+            },
+            .RequestRedraw { window } => {
+                out.push_byte(CMD_REQUEST_REDRAW)
+                out.push_u32_le(window.raw)
+            },
+        }
+    }
+}
+
+/// Decodes a `FramePacket` back into structured Blood types (for deterministic VM verification).
+pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
+    let r = std.bytes.Reader.new(data)
+    let magic = read_u32(mut r)?
+    if magic != PROTOCOL_MAGIC {
+        fail WireError.BadMagic
+    }
+    let version = read_u16(mut r)?
+    if version != PROTOCOL_VERSION {
+        fail WireError.UnsupportedVersion
+    }
+    let flags = read_u16(mut r)?
+    let frame_number = read_u64(mut r)?
+    let layout_passes = read_u64(mut r)?
+    let win_raw = read_u32(mut r)?
+    let foc_idx = read_u32(mut r)?
+    let foc_gen = read_u32(mut r)?
+    let vw = read_f32(mut r)?
+    let vh = read_f32(mut r)?
+
+    let header = FramePacketHeader {
+        flags: flags,
+        frame_number: frame_number,
+        layout_passes: layout_passes,
+        window: bloodui_core.WindowId { raw: win_raw },
+        focused: bloodui_core.NodeId { index: foc_idx, generation: foc_gen },
+        viewport: bloodui_core.Size { w: vw, h: vh },
+    }
+
+    let rstr_count = read_u32(mut r)?
+    let render_strings = Vec.with_capacity<str>(rstr_count.to_u64())
+    for _ in 0..rstr_count.to_u64() {
+        render_strings.push(read_len_str(mut r, MAX_TEXT_BYTES)?)
+    }
+
+    let op_count = read_u32(mut r)?
+    let render_ops = Vec.with_capacity<bloodui_core.RenderOp>(op_count.to_u64())
+    for _ in 0..op_count.to_u64() {
+        let tag = read_u8(mut r)?
+        if tag == OP_SHADOW_RECT {
+            let rect = read_rect(mut r)?
+            let color = read_color(mut r)?
+            let blur = read_f32(mut r)?
+            let offset_y = read_f32(mut r)?
+            let radius = read_f32(mut r)?
+            render_ops.push(bloodui_core.RenderOp.ShadowRect {
+                rect: rect,
+                color: color,
+                blur: blur,
+                offset_y: offset_y,
+                radius: radius,
+            })
+        } else if tag == OP_FILL_RECT {
+            let rect = read_rect(mut r)?
+            let color = read_color(mut r)?
+            let radius = read_f32(mut r)?
+            render_ops.push(bloodui_core.RenderOp.FillRect { rect: rect, color: color, radius: radius })
+        } else if tag == OP_STROKE_RECT {
+            let rect = read_rect(mut r)?
+            let color = read_color(mut r)?
+            let width = read_f32(mut r)?
+            let radius = read_f32(mut r)?
+            render_ops.push(bloodui_core.RenderOp.StrokeRect {
+                rect: rect,
+                color: color,
+                width: width,
+                radius: radius,
+            })
+        } else if tag == OP_PUSH_CLIP {
+            let rect = read_rect(mut r)?
+            render_ops.push(bloodui_core.RenderOp.PushClip { rect: rect })
+        } else if tag == OP_POP_CLIP {
+            render_ops.push(bloodui_core.RenderOp.PopClip)
+        } else if tag == OP_DRAW_TEXT {
+            let rect = read_rect(mut r)?
+            let tidx = read_u32(mut r)?
+            let color = read_color(mut r)?
+            let align = read_u8(mut r)?
+            render_ops.push(bloodui_core.RenderOp.DrawText {
+                rect: rect,
+                text_index: tidx,
+                color: color,
+                align: align,
+            })
+        } else {
+            fail WireError.InvalidTag
+        }
+    }
+
+    let astr_count = read_u32(mut r)?
+    let a11y_strings = Vec.with_capacity<str>(astr_count.to_u64())
+    for _ in 0..astr_count.to_u64() {
+        a11y_strings.push(read_len_str(mut r, MAX_TEXT_BYTES)?)
+    }
+
+    let delta_count = read_u32(mut r)?
+    let a11y_deltas = Vec.with_capacity<bloodui_core.A11yDelta>(delta_count.to_u64())
+    for _ in 0..delta_count.to_u64() {
+        let tag = read_u8(mut r)?
+        if tag == A11Y_UPSERT {
+            let id_idx = read_u32(mut r)?
+            let id_gen = read_u32(mut r)?
+            let par_idx = read_u32(mut r)?
+            let par_gen = read_u32(mut r)?
+            let role = read_u8(mut r)?
+            let nf = read_u8(mut r)?
+            let bounds = read_rect(mut r)?
+            let name_idx = read_u32(mut r)?
+            let val_idx = read_u32(mut r)?
+            a11y_deltas.push(bloodui_core.A11yDelta.Upsert {
+                node: bloodui_core.A11yNode {
+                    id: bloodui_core.NodeId { index: id_idx, generation: id_gen },
+                    parent: bloodui_core.NodeId { index: par_idx, generation: par_gen },
+                    role: role,
+                    bounds: bounds,
+                    name_index: name_idx,
+                    value_index: val_idx,
+                    name_hash: 0u64,
+                    value_hash: 0u64,
+                    focused: (nf & 1u8) != 0u8,
+                    disabled: (nf & 2u8) != 0u8,
+                },
+            })
+        } else if tag == A11Y_REMOVE {
+            let id_idx = read_u32(mut r)?
+            let id_gen = read_u32(mut r)?
+            a11y_deltas.push(bloodui_core.A11yDelta.Remove {
+                id: bloodui_core.NodeId { index: id_idx, generation: id_gen },
+            })
+        } else if tag == A11Y_FOCUS_CHANGED {
+            let id_idx = read_u32(mut r)?
+            let id_gen = read_u32(mut r)?
+            a11y_deltas.push(bloodui_core.A11yDelta.FocusChanged {
+                id: bloodui_core.NodeId { index: id_idx, generation: id_gen },
+            })
+        } else {
+            fail WireError.InvalidTag
+        }
+    }
+
+    let cmd_count = read_u32(mut r)?
+    let cmds = Vec.with_capacity<bloodui_core.HostCmd>(cmd_count.to_u64())
+    for _ in 0..cmd_count.to_u64() {
+        let tag = read_u8(mut r)?
+        if tag == CMD_SET_CURSOR {
+            let win = read_u32(mut r)?
+            let cursor = decode_cursor(read_u8(mut r)?)?
+            cmds.push(bloodui_core.HostCmd.SetCursor {
+                window: bloodui_core.WindowId { raw: win },
+                cursor: cursor,
+            })
+        } else if tag == CMD_SET_CLIPBOARD {
+            let text = read_len_str(mut r, MAX_TEXT_BYTES)?
+            cmds.push(bloodui_core.HostCmd.SetClipboard { text: text })
+        } else if tag == CMD_SET_IME_AREA {
+            let win = read_u32(mut r)?
+            let rect = read_rect(mut r)?
+            cmds.push(bloodui_core.HostCmd.SetImeArea {
+                window: bloodui_core.WindowId { raw: win },
+                rect: rect,
+            })
+        } else if tag == CMD_HTTP_REQUEST {
+            let req_id = read_u64(mut r)?
+            let method = read_len_str(mut r, 32u32)?
+            let url = read_len_str(mut r, MAX_TEXT_BYTES)?
+            cmds.push(bloodui_core.HostCmd.HttpRequest { req_id: req_id, method: method, url: url })
+        } else if tag == CMD_SET_TIMER {
+            let timer_id = read_u64(mut r)?
+            let delay_ms = read_u64(mut r)?
+            cmds.push(bloodui_core.HostCmd.SetTimer { timer_id: timer_id, delay_ms: delay_ms })
+        } else if tag == CMD_REQUEST_REDRAW {
+            let win = read_u32(mut r)?
+            cmds.push(bloodui_core.HostCmd.RequestRedraw {
+                window: bloodui_core.WindowId { raw: win },
+            })
+        } else {
+            fail WireError.InvalidTag
+        }
+    }
+
+    if r.remaining() != 0 {
+        fail WireError.TrailingBytes
+    }
+
+    DecodedFrame {
+        header: header,
+        render_strings: render_strings,
+        render_ops: render_ops,
+        a11y_strings: a11y_strings,
+        a11y_deltas: a11y_deltas,
+        cmds: cmds,
+    }
+}
