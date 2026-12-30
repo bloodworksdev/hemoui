@@ -7,14 +7,20 @@ import { fileURLToPath } from "node:url";
 import {
   A11Y_ROLE_BUTTON,
   A11Y_ROLE_DIALOG,
+  A11Y_ROLE_IMAGE,
   A11Y_ROLE_TEXT_INPUT,
+  A11Y_UPSERT,
   BTN_LEFT,
   BTN_MIDDLE,
   BTN_RIGHT,
   BTN_X1,
   BTN_X2,
+  Canvas2DRenderer,
   HemoUiHost,
   CMD_HTTP_REQUEST,
+  CMD_REGISTER_IMAGE_RGBA,
+  CMD_REGISTER_IMAGE_URI,
+  CMD_RELEASE_IMAGE,
   CMD_SET_CURSOR,
   CMD_SET_IME_AREA,
   CMD_SET_TIMER,
@@ -32,8 +38,27 @@ import {
   KEY_CHARACTER,
   KEY_ENTER,
   KEY_ESCAPE,
+  MAX_IMAGE_BYTES,
+  MAX_IMAGE_DIM,
+  MAX_PATH_CMDS_PER_OP,
+  MAX_PATH_CMDS_TOTAL,
+  NODE_NONE_INDEX,
+  OP_DRAW_IMAGE,
+  OP_DRAW_PATH,
   OP_DRAW_TEXT,
+  OP_FILL_RECT,
+  OP_POP_CLIP,
+  OP_PUSH_CLIP,
   OP_STROKE_RECT,
+  PATH_ARC,
+  PATH_CLOSE,
+  PATH_CUBIC_TO,
+  PATH_LINE_TO,
+  PATH_MOVE_TO,
+  PATH_QUAD_TO,
+  PROTOCOL_MAGIC,
+  PROTOCOL_VERSION,
+  WebGPURenderer,
   createRenderer,
   decodeFramePacket,
   encodeEventBatch,
@@ -513,5 +538,705 @@ test("typography hierarchy, live Light/Dark theme hot-swap, row selection, and T
     assert.ok(fTokens.renderStrings.some((s) => s.includes("Active Palette (Light)")));
   } finally {
     host.destroy();
+  }
+});
+
+function createRawFrameBuilder() {
+  const parts = [];
+  const u8 = (v) => parts.push(Uint8Array.of(v & 0xff));
+  const u16 = (v) => {
+    const b = new ArrayBuffer(2);
+    new DataView(b).setUint16(0, v, true);
+    parts.push(new Uint8Array(b));
+  };
+  const u32 = (v) => {
+    const b = new ArrayBuffer(4);
+    new DataView(b).setUint32(0, v >>> 0, true);
+    parts.push(new Uint8Array(b));
+  };
+  const u64 = (v) => {
+    const b = new ArrayBuffer(8);
+    new DataView(b).setBigUint64(0, BigInt(v), true);
+    parts.push(new Uint8Array(b));
+  };
+  const f32 = (v) => {
+    const b = new ArrayBuffer(4);
+    new DataView(b).setFloat32(0, v, true);
+    parts.push(new Uint8Array(b));
+  };
+  const f32Bits = (bits) => u32(bits);
+  const rect = (x, y, w, h) => { f32(x); f32(y); f32(w); f32(h); };
+  const color = (r, g, b, a) => { u8(r); u8(g); u8(b); u8(a); };
+  const str = (s) => {
+    const enc = new TextEncoder().encode(s);
+    u32(enc.length);
+    parts.push(enc);
+  };
+  const bytes = (arr) => parts.push(arr instanceof Uint8Array ? arr : new Uint8Array(arr));
+  const header = () => {
+    u32(PROTOCOL_MAGIC);
+    u16(PROTOCOL_VERSION);
+    u16(0);
+    u64(1);
+    u64(1);
+    u32(1);
+    u32(NODE_NONE_INDEX);
+    u32(0);
+    f32(800);
+    f32(600);
+    u32(0); // render strings
+  };
+  const finish = () => {
+    let total = 0;
+    for (const p of parts) total += p.length;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const p of parts) {
+      out.set(p, off);
+      off += p.length;
+    }
+    return out;
+  };
+  return { u8, u16, u32, u64, f32, f32Bits, rect, color, str, bytes, header, finish };
+}
+
+test("JS decodeFramePacket decodes DrawPath/DrawImage/ImageCmds and rejects invalid or overflowing payloads", () => {
+  // Valid roundtrip with all 6 PathCmds, DrawImage, RegisterImageUri, RegisterImageRgba, ReleaseImage
+  {
+    const b = createRawFrameBuilder();
+    b.header();
+    b.u32(2); // 2 render ops
+    // Op 0: DrawPath
+    b.u8(OP_DRAW_PATH);
+    b.rect(4, 8, 24, 24);
+    b.f32(24);
+    b.f32(24);
+    b.color(10, 20, 30, 255);
+    b.color(200, 210, 220, 255);
+    b.f32(2);
+    b.u8(1); // evenodd
+    b.u32(6);
+    b.u8(PATH_MOVE_TO); b.f32(1); b.f32(2);
+    b.u8(PATH_LINE_TO); b.f32(10); b.f32(2);
+    b.u8(PATH_QUAD_TO); b.f32(14); b.f32(2); b.f32(14); b.f32(6);
+    b.u8(PATH_CUBIC_TO); b.f32(14); b.f32(10); b.f32(10); b.f32(14); b.f32(6); b.f32(14);
+    b.u8(PATH_ARC); b.f32(12); b.f32(12); b.f32(4); b.f32(0); b.f32(3.14); b.u8(1);
+    b.u8(PATH_CLOSE);
+    // Op 1: DrawImage
+    b.u8(OP_DRAW_IMAGE);
+    b.rect(40, 10, 32, 32);
+    b.u32(7);
+    b.f32(6);
+    b.f32(0.75);
+
+    b.u32(0); // a11y strings
+    b.u32(0); // a11y deltas
+    b.u32(3); // 3 host cmds
+    b.u8(CMD_REGISTER_IMAGE_URI); b.u32(1); b.str("https://example.invalid/icon.svg");
+    b.u8(CMD_REGISTER_IMAGE_RGBA); b.u32(2); b.u32(2); b.u32(1); b.u32(8); b.bytes([1, 2, 3, 255, 4, 5, 6, 128]);
+    b.u8(CMD_RELEASE_IMAGE); b.u32(1);
+
+    const pkt = decodeFramePacket(b.finish());
+    assert.equal(pkt.renderOps.length, 2);
+    assert.equal(pkt.renderOps[0].tag, OP_DRAW_PATH);
+    assert.equal(pkt.renderOps[0].cmds.length, 6);
+    assert.equal(pkt.renderOps[0].cmds[4].tag, PATH_ARC);
+    assert.equal(pkt.renderOps[0].cmds[4].ccw, true);
+    assert.equal(pkt.renderOps[1].tag, OP_DRAW_IMAGE);
+    assert.equal(pkt.renderOps[1].opacity, 0.75);
+    assert.equal(pkt.cmds.length, 3);
+    assert.equal(pkt.cmds[0].uri, "https://example.invalid/icon.svg");
+    assert.deepEqual(Array.from(pkt.cmds[1].pixels), [1, 2, 3, 255, 4, 5, 6, 128]);
+    assert.equal(pkt.cmds[2].tag, CMD_RELEASE_IMAGE);
+  }
+
+  // Rejection cases
+  const expectThrow = (buildFn, pattern, label) => {
+    const b = createRawFrameBuilder();
+    b.header();
+    buildFn(b);
+    assert.throws(() => decodeFramePacket(b.finish()), pattern, label);
+  };
+
+  expectThrow((b) => {
+    b.u32(1); b.u8(OP_DRAW_PATH); b.rect(0, 0, 10, 10); b.f32(0); b.f32(24);
+    b.color(0, 0, 0, 0); b.color(0, 0, 0, 0); b.f32(1); b.u8(0); b.u32(0);
+    b.u32(0); b.u32(0); b.u32(0);
+  }, RangeError, "DrawPath viewW <= 0");
+
+  expectThrow((b) => {
+    b.u32(1); b.u8(OP_DRAW_PATH); b.rect(0, 0, 10, 10); b.f32(24); b.f32(24);
+    b.color(0, 0, 0, 0); b.color(0, 0, 0, 0); b.f32(1); b.u8(0); b.u32(1);
+    b.u8(PATH_ARC); b.f32(5); b.f32(5); b.f32(-1); b.f32(0); b.f32(1); b.u8(0);
+    b.u32(0); b.u32(0); b.u32(0);
+  }, RangeError, "Arc negative radius");
+
+  expectThrow((b) => {
+    b.u32(1); b.u8(OP_DRAW_PATH); b.rect(0, 0, 10, 10); b.f32(24); b.f32(24);
+    b.color(0, 0, 0, 0); b.color(0, 0, 0, 0); b.f32(1); b.u8(0); b.u32(MAX_PATH_CMDS_PER_OP + 1);
+    b.u32(0); b.u32(0); b.u32(0);
+  }, RangeError, "DrawPath cmdCount > MAX_PATH_CMDS_PER_OP");
+
+  expectThrow((b) => {
+    b.u32(1); b.u8(OP_DRAW_PATH); b.rect(0, 0, 10, 10); b.f32(24); b.f32(24);
+    b.color(0, 0, 0, 0); b.color(0, 0, 0, 0); b.f32(1); b.u8(0); b.u32(1);
+    b.u8(99);
+    b.u32(0); b.u32(0); b.u32(0);
+  }, /path cmd tag/i, "Unknown PathCmd tag");
+
+  expectThrow((b) => {
+    const ops = Math.floor(MAX_PATH_CMDS_TOTAL / MAX_PATH_CMDS_PER_OP) + 1;
+    b.u32(ops);
+    for (let o = 0; o < ops; o++) {
+      b.u8(OP_DRAW_PATH); b.rect(0, 0, 10, 10); b.f32(24); b.f32(24);
+      b.color(0, 0, 0, 0); b.color(0, 0, 0, 0); b.f32(1); b.u8(0);
+      const n = o < ops - 1 ? MAX_PATH_CMDS_PER_OP : 1;
+      b.u32(n);
+      for (let j = 0; j < n; j++) b.u8(PATH_CLOSE);
+    }
+    b.u32(0); b.u32(0); b.u32(0);
+  }, RangeError, "Cumulative PathCmds > MAX_PATH_CMDS_TOTAL");
+
+  expectThrow((b) => {
+    b.u32(1); b.u8(OP_DRAW_IMAGE); b.rect(0, 0, 10, 10); b.u32(0); b.f32(0); b.f32(1.25);
+    b.u32(0); b.u32(0); b.u32(0);
+  }, RangeError, "DrawImage opacity > 1");
+
+  expectThrow((b) => {
+    b.u32(1); b.u8(OP_DRAW_IMAGE); b.rect(0, 0, 10, 10); b.u32(0); b.f32(0); b.f32Bits(0x7fc00000);
+    b.u32(0); b.u32(0); b.u32(0);
+  }, RangeError, "DrawImage opacity NaN");
+
+  expectThrow((b) => {
+    b.u32(0); b.u32(0); b.u32(0);
+    b.u32(1); b.u8(CMD_REGISTER_IMAGE_RGBA); b.u32(0); b.u32(0); b.u32(4); b.u32(0);
+  }, RangeError, "RegisterImageRgba width == 0");
+
+  expectThrow((b) => {
+    b.u32(0); b.u32(0); b.u32(0);
+    b.u32(1); b.u8(CMD_REGISTER_IMAGE_RGBA); b.u32(0); b.u32(MAX_IMAGE_DIM + 1); b.u32(1); b.u32(4);
+  }, RangeError, "RegisterImageRgba width > MAX_IMAGE_DIM");
+
+  expectThrow((b) => {
+    b.u32(0); b.u32(0); b.u32(0);
+    b.u32(1); b.u8(CMD_REGISTER_IMAGE_RGBA); b.u32(0); b.u32(2048); b.u32(2048); b.u32(MAX_IMAGE_BYTES + 4);
+  }, RangeError, "RegisterImageRgba pixelLen > MAX_IMAGE_BYTES");
+
+  expectThrow((b) => {
+    b.u32(0); b.u32(0); b.u32(0);
+    b.u32(1); b.u8(CMD_REGISTER_IMAGE_RGBA); b.u32(0); b.u32(2); b.u32(2); b.u32(12);
+  }, RangeError, "RegisterImageRgba pixelLen != width * height * 4");
+});
+
+function createSpy2DContext() {
+  const calls = [];
+  let saveDepth = 0;
+  const ctx = {
+    fillStyle: "",
+    strokeStyle: "",
+    lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
+    globalAlpha: 1,
+    globalCompositeOperation: "source-over",
+    font: "",
+    textBaseline: "",
+    textAlign: "",
+    get saveDepth() { return saveDepth; },
+    calls,
+    setTransform(...args) { calls.push(["setTransform", ...args]); },
+    clearRect(...args) { calls.push(["clearRect", ...args]); },
+    save() { saveDepth++; calls.push(["save"]); },
+    restore() { saveDepth--; calls.push(["restore"]); },
+    beginPath() { calls.push(["beginPath"]); },
+    rect(...args) { calls.push(["rect", ...args]); },
+    roundRect(...args) { calls.push(["roundRect", ...args]); },
+    moveTo(...args) { calls.push(["moveTo", ...args]); },
+    lineTo(...args) { calls.push(["lineTo", ...args]); },
+    quadraticCurveTo(...args) { calls.push(["quadraticCurveTo", ...args]); },
+    bezierCurveTo(...args) { calls.push(["bezierCurveTo", ...args]); },
+    arc(...args) { calls.push(["arc", ...args]); },
+    arcTo(...args) { calls.push(["arcTo", ...args]); },
+    closePath() { calls.push(["closePath"]); },
+    translate(...args) { calls.push(["translate", ...args]); },
+    scale(...args) { calls.push(["scale", ...args]); },
+    clip() { calls.push(["clip"]); },
+    fill(rule) { calls.push(["fill", rule ?? "nonzero", ctx.fillStyle]); },
+    stroke() { calls.push(["stroke", ctx.lineCap, ctx.lineJoin, ctx.lineWidth, ctx.strokeStyle]); },
+    fillRect(...args) { calls.push(["fillRect", ...args, ctx.fillStyle, ctx.globalAlpha]); },
+    drawImage(...args) { calls.push(["drawImage", ...args, ctx.globalAlpha]); },
+    fillText(...args) { calls.push(["fillText", ...args]); },
+    measureText(s) { return { width: s.length * 8 }; },
+  };
+  return ctx;
+}
+
+test("Canvas2DRenderer renders OP_DRAW_PATH and OP_DRAW_IMAGE with viewBox fit, DPR, clip, and fallback", () => {
+  const ctx = createSpy2DContext();
+  const canvas = {
+    width: 0,
+    height: 0,
+    style: {},
+    ownerDocument: createMockDocument(),
+    getContext() { return ctx; },
+  };
+  const renderer = new Canvas2DRenderer(canvas);
+  renderer.resize(200, 120, 2);
+  renderer.setImageRgba(1, 2, 2, new Uint8Array(16).fill(255));
+
+  renderer.render({
+    renderStrings: [],
+    renderOps: [
+      { tag: OP_PUSH_CLIP, rect: { x: 0, y: 0, w: 200, h: 120 } },
+      {
+        tag: OP_DRAW_PATH,
+        rect: { x: 10, y: 20, w: 48, h: 24 },
+        viewW: 24,
+        viewH: 24,
+        fillColor: { r: 255, g: 0, b: 0, a: 255 },
+        strokeColor: { r: 0, g: 255, b: 0, a: 255 },
+        strokeWidth: 2,
+        fillEvenOdd: true,
+        cmds: [
+          { tag: PATH_MOVE_TO, x: 2, y: 2 },
+          { tag: PATH_LINE_TO, x: 10, y: 2 },
+          { tag: PATH_QUAD_TO, cx: 12, cy: 2, x: 12, y: 6 },
+          { tag: PATH_CUBIC_TO, c1x: 12, c1y: 10, c2x: 8, c2y: 12, x: 4, y: 12 },
+          { tag: PATH_ARC, cx: 12, cy: 12, r: 4, startAngle: 0, endAngle: Math.PI, ccw: false },
+          { tag: PATH_CLOSE },
+        ],
+      },
+      // Invalid viewBox should safely skip
+      {
+        tag: OP_DRAW_PATH,
+        rect: { x: 0, y: 0, w: 20, h: 20 },
+        viewW: 0,
+        viewH: 24,
+        fillColor: { r: 255, g: 255, b: 255, a: 255 },
+        strokeColor: { r: 0, g: 0, b: 0, a: 0 },
+        strokeWidth: 0,
+        fillEvenOdd: false,
+        cmds: [{ tag: PATH_MOVE_TO, x: 0, y: 0 }],
+      },
+      { tag: OP_DRAW_IMAGE, rect: { x: 70, y: 10, w: 32, h: 32 }, image: 1, radius: 6, opacity: 0.5 },
+      { tag: OP_DRAW_IMAGE, rect: { x: 110, y: 10, w: 24, h: 24 }, image: 99, radius: 4, opacity: 1 },
+      { tag: OP_DRAW_IMAGE, rect: { x: 140, y: 10, w: 24, h: 24 }, image: 1, radius: 0, opacity: Number.NaN },
+      { tag: OP_POP_CLIP },
+    ],
+  });
+
+  assert.equal(ctx.saveDepth, 0);
+  assert.ok(ctx.calls.some((c) => c[0] === "setTransform" && c[1] === 2 && c[4] === 2));
+  // Uniform scale = min(48/24, 24/24) = 1, centered ox = 10 + (48 - 24)*0.5 = 22, oy = 20
+  assert.ok(ctx.calls.some((c) => c[0] === "translate" && c[1] === 22 && c[2] === 20));
+  assert.ok(ctx.calls.some((c) => c[0] === "scale" && c[1] === 1 && c[2] === 1));
+  assert.ok(ctx.calls.some((c) => c[0] === "quadraticCurveTo"));
+  assert.ok(ctx.calls.some((c) => c[0] === "bezierCurveTo"));
+  assert.ok(ctx.calls.some((c) => c[0] === "arc"));
+  assert.ok(ctx.calls.some((c) => c[0] === "fill" && c[1] === "evenodd"));
+  assert.ok(ctx.calls.some((c) => c[0] === "stroke" && c[1] === "round" && c[2] === "round" && c[3] === 2));
+  assert.ok(ctx.calls.some((c) => c[0] === "drawImage" && c[2] === 70 && c[3] === 10 && c[6] === 0.5));
+  assert.ok(ctx.calls.some((c) => c[0] === "fillRect" && c[1] === 110 && c[5] === "rgba(148, 163, 184, 0.16)"));
+  renderer.destroy();
+});
+
+test("WebGPURenderer mock renders OP_FILL_RECT, OP_DRAW_PATH, OP_DRAW_IMAGE, and clip stack cleanly", () => {
+  const prevUsage = globalThis.GPUBufferUsage;
+  globalThis.GPUBufferUsage = { UNIFORM: 1, STORAGE: 2, COPY_DST: 4 };
+  try {
+    const doc = createMockDocument();
+    const surfaceCanvas = doc.createElement("canvas");
+    const textCanvas = doc.createElement("canvas");
+    const textCtx = createSpy2DContext();
+    textCanvas.getContext = () => textCtx;
+
+    let submitted = 0;
+    let draws = 0;
+    const mockDevice = {
+      createBuffer({ size }) {
+        return { size, destroy() {} };
+      },
+      createBindGroup() {
+        return {};
+      },
+      createCommandEncoder() {
+        return {
+          beginRenderPass() {
+            return {
+              setPipeline() {},
+              setBindGroup() {},
+              draw() { draws++; },
+              end() {},
+            };
+          },
+          finish() { return {}; },
+        };
+      },
+      queue: {
+        writeBuffer() {},
+        submit() { submitted++; },
+      },
+      lost: null,
+    };
+    const mockGpuCtx = {
+      getCurrentTexture() {
+        return { createView() { return {}; } };
+      },
+    };
+    const mockPipeline = { getBindGroupLayout() { return {}; } };
+    const uniformBuf = mockDevice.createBuffer({ size: 16 });
+
+    const gpu = new WebGPURenderer(
+      surfaceCanvas,
+      textCanvas,
+      mockGpuCtx,
+      mockDevice,
+      "bgra8unorm",
+      mockPipeline,
+      uniformBuf,
+    );
+    gpu.resize(300, 200, 2);
+    gpu.setImageRgba(5, 2, 2, new Uint8Array(16).fill(200));
+
+    gpu.render({
+      renderStrings: [],
+      renderOps: [
+        { tag: OP_FILL_RECT, rect: { x: 0, y: 0, w: 300, h: 200 }, color: { r: 20, g: 24, b: 32, a: 255 }, radius: 0 },
+        { tag: OP_PUSH_CLIP, rect: { x: 10, y: 10, w: 120, h: 100 } },
+        {
+          tag: OP_DRAW_PATH,
+          rect: { x: 16, y: 16, w: 24, h: 24 },
+          viewW: 24,
+          viewH: 24,
+          fillColor: { r: 0, g: 0, b: 0, a: 0 },
+          strokeColor: { r: 255, g: 255, b: 255, a: 255 },
+          strokeWidth: 2,
+          fillEvenOdd: false,
+          cmds: [
+            { tag: PATH_MOVE_TO, x: 4, y: 12 },
+            { tag: PATH_LINE_TO, x: 20, y: 12 },
+          ],
+        },
+        { tag: OP_DRAW_IMAGE, rect: { x: 48, y: 16, w: 24, h: 24 }, image: 5, radius: 4, opacity: 0.8 },
+        { tag: OP_POP_CLIP },
+      ],
+    });
+
+    assert.equal(textCtx.saveDepth, 0);
+    assert.equal(submitted, 1);
+    assert.equal(draws, 1);
+    assert.ok(textCtx.calls.some((c) => c[0] === "stroke"));
+    assert.ok(textCtx.calls.some((c) => c[0] === "drawImage" && c[2] === 48 && c[6] === 0.8));
+    assert.equal(gpu.exportImages().has(5), true);
+    gpu.destroy();
+  } finally {
+    if (prevUsage === undefined) delete globalThis.GPUBufferUsage;
+    else globalThis.GPUBufferUsage = prevUsage;
+  }
+});
+
+test("HemoUiHost image lifecycle: async URI race, CMD_RELEASE_IMAGE abort/close, resp.ok check, and fallbackToCanvas2D", async () => {
+  const doc = createMockDocument();
+  const container = doc.createElement("div");
+  const surfaceCanvas = doc.createElement("canvas");
+  const textCanvas = doc.createElement("canvas");
+  container.appendChild(surfaceCanvas);
+  container.appendChild(textCanvas);
+
+  const resolvers = [];
+  const signals = [];
+  const closeCounts = new Map();
+  const makeBitmap = (name) => ({
+    name,
+    close() {
+      closeCounts.set(name, (closeCounts.get(name) ?? 0) + 1);
+    },
+  });
+
+  const host = new HemoUiHost(null, {
+    container,
+    surfaceCanvas,
+    renderer: new Canvas2DRenderer(surfaceCanvas, { document: doc }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    loadImage: (uri, { signal }) => {
+      signals.push({ uri, signal });
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    },
+  });
+
+  // Two rapid URI registrations for the same imageId=1 -> first starts, second supersedes it,
+  // first resolves late and MUST be discarded + closed
+  host._executeHostCmds([
+    { tag: CMD_REGISTER_IMAGE_URI, image: 1, uri: "https://example.invalid/old.png" },
+  ]);
+  await new Promise((r) => setImmediate(r));
+  host._executeHostCmds([
+    { tag: CMD_REGISTER_IMAGE_URI, image: 1, uri: "https://example.invalid/new.png" },
+  ]);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].signal.aborted, true, "Superseded image fetch MUST be aborted");
+  assert.equal(signals[1].signal.aborted, false);
+
+  const oldBmp = makeBitmap("old");
+  const newBmp = makeBitmap("new");
+  resolvers[0](oldBmp);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(closeCounts.get("old"), 1, "Stale ImageBitmap MUST be closed immediately");
+  assert.equal(host.renderer.images.has(1), false);
+
+  resolvers[1](newBmp);
+  await new Promise((r) => setImmediate(r));
+  assert.equal(closeCounts.get("new") ?? 0, 0);
+  assert.equal(host.renderer.images.get(1)?.drawable, newBmp);
+
+  // CMD_RELEASE_IMAGE closes owned ImageBitmap and removes from renderer
+  host._executeHostCmds([{ tag: CMD_RELEASE_IMAGE, image: 1 }]);
+  assert.equal(closeCounts.get("new"), 1);
+  assert.equal(host.renderer.images.has(1), false);
+
+  // resp.ok === false MUST reject before createImageBitmap
+  let createBitmapCalled = false;
+  const prevCib = globalThis.createImageBitmap;
+  globalThis.createImageBitmap = async () => {
+    createBitmapCalled = true;
+    return makeBitmap("should_not_exist");
+  };
+  const hostFetch = new HemoUiHost(null, {
+    renderer: new Canvas2DRenderer(surfaceCanvas, { document: doc }),
+    fetch: async () => ({ ok: false, status: 404, blob: async () => ({}) }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    hostFetch._executeHostCmds([{ tag: CMD_REGISTER_IMAGE_URI, image: 2, uri: "https://example.invalid/404.png" }]);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(createBitmapCalled, false);
+  } finally {
+    if (prevCib === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = prevCib;
+    hostFetch.destroy();
+  }
+
+  // fallbackToCanvas2D preserves cached images across WebGPU -> Canvas2D transition without closing bitmaps
+  const cachedBmp = makeBitmap("cached");
+  const mockGpuRenderer = {
+    backendName: "webgpu",
+    textCanvas,
+    images: new Map([[9, { drawable: cachedBmp }]]),
+    destroyed: false,
+    exportImages() {
+      assert.equal(this.destroyed, false, "exportImages MUST run BEFORE oldRenderer.destroy()");
+      return new Map(this.images);
+    },
+    destroy() {
+      this.destroyed = true;
+      this.images.clear();
+    },
+  };
+  host.renderer = mockGpuRenderer;
+  host.lastFrame = {
+    renderStrings: [],
+    renderOps: [{ tag: OP_DRAW_IMAGE, rect: { x: 0, y: 0, w: 32, h: 32 }, image: 9, radius: 0, opacity: 1 }],
+  };
+  host.fallbackToCanvas2D();
+  assert.equal(host.renderer.backendName, "canvas2d");
+  assert.equal(mockGpuRenderer.destroyed, true);
+  assert.equal(closeCounts.get("cached") ?? 0, 0, "fallbackToCanvas2D MUST NOT close cached ImageBitmaps");
+  assert.equal(host.renderer.images.get(9)?.drawable, cachedBmp);
+
+  host.destroy();
+});
+
+test("DomA11yMirror handles A11Y_ROLE_IMAGE for decorative and labeled nodes", () => {
+  const doc = createMockDocument();
+  const container = doc.createElement("div");
+  const mirror = new DomA11yMirror(container, { document: doc });
+
+  mirror.applyFrame({
+    header: { fullA11yReset: true },
+    a11yDeltas: [
+      {
+        tag: A11Y_UPSERT,
+        node: {
+          id: { index: 10, generation: 1 },
+          parent: { index: NODE_NONE_INDEX, generation: 0 },
+          role: A11Y_ROLE_IMAGE,
+          focused: false,
+          disabled: false,
+          bounds: { x: 8, y: 12, w: 24, h: 24 },
+          name: "",
+          value: "",
+        },
+      },
+    ],
+  });
+
+  const el = mirror.getNodeElement({ index: 10, generation: 1 });
+  assert.ok(el);
+  assert.equal(el.tagName, "SPAN");
+  assert.equal(el.getAttribute("role"), "img");
+  assert.equal(el.getAttribute("aria-hidden"), "true");
+  assert.equal(el.getAttribute("aria-label"), null);
+  assert.equal(el.textContent, "");
+
+  mirror.applyFrame({
+    header: { fullA11yReset: false },
+    a11yDeltas: [
+      {
+        tag: A11Y_UPSERT,
+        node: {
+          id: { index: 10, generation: 1 },
+          parent: { index: NODE_NONE_INDEX, generation: 0 },
+          role: A11Y_ROLE_IMAGE,
+          focused: false,
+          disabled: false,
+          bounds: { x: 8, y: 12, w: 24, h: 24 },
+          name: "Brand emblem",
+          value: "",
+        },
+      },
+    ],
+  });
+
+  assert.equal(el.getAttribute("aria-hidden"), null);
+  assert.equal(el.getAttribute("aria-label"), "Brand emblem");
+  assert.equal(el.textContent, "");
+
+  mirror.destroy();
+});
+
+test("live web_demo.wasm emits CMD_REGISTER_IMAGE_RGBA, OP_DRAW_PATH, OP_DRAW_IMAGE, renders via Canvas2DRenderer, and re-registers on trap recovery", async () => {
+  const wasmBytes = fs.readFileSync(wasmPath);
+  const doc = createMockDocument();
+  const container = doc.createElement("div");
+  const canvas = doc.createElement("canvas");
+  const spyCtx = createSpy2DContext();
+  canvas.getContext = (kind) => (kind === "2d" ? spyCtx : null);
+  container.appendChild(canvas);
+
+  const renderer = new Canvas2DRenderer(canvas, { document: doc });
+  const a11y = new DomA11yMirror(container, { document: doc, appLabel: "Icon/Image E2E" });
+
+  const host = await HemoUiHost.fromSource(wasmBytes, {
+    width: 960,
+    height: 640,
+    dpr: 2,
+    renderer,
+    a11y,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+
+  try {
+    // 1. Frame 1 registers the 16x16 procedural RGBA8 badge and renders both DrawPath & DrawImage ops
+    const f1 = host.stepNow();
+    assert.ok(f1);
+    const regCmd = f1.cmds.find((c) => c.tag === CMD_REGISTER_IMAGE_RGBA);
+    assert.ok(regCmd, "Expected frame 1 to emit CMD_REGISTER_IMAGE_RGBA");
+    assert.equal(regCmd.width, 16);
+    assert.equal(regCmd.height, 16);
+    assert.equal(regCmd.pixels.length, 16 * 16 * 4);
+    assert.equal(renderer.images.has(regCmd.image), true, "Expected HemoUiHost to register RGBA image on renderer");
+
+    const drawPaths = f1.renderOps.filter((op) => op.tag === OP_DRAW_PATH);
+    const drawImages = f1.renderOps.filter((op) => op.tag === OP_DRAW_IMAGE);
+    assert.ok(drawPaths.length >= 5, `Expected >= 5 OP_DRAW_PATH ops (header/search/status/inspector), got ${drawPaths.length}`);
+    assert.ok(drawImages.length >= 2, `Expected >= 2 OP_DRAW_IMAGE ops (header/inspector), got ${drawImages.length}`);
+
+    for (const op of [...drawPaths, ...drawImages]) {
+      assert.ok(op.rect.w > 0 && op.rect.h > 0);
+      assert.ok(op.rect.x >= 0 && op.rect.y >= 0);
+      assert.ok(op.rect.x + op.rect.w <= 960, `Op overflows 960px width: ${JSON.stringify(op.rect)}`);
+      assert.ok(op.rect.y + op.rect.h <= 640, `Op overflows 640px height: ${JSON.stringify(op.rect)}`);
+    }
+    for (const imgOp of drawImages) {
+      assert.equal(imgOp.image, regCmd.image);
+      assert.ok(imgOp.opacity > 0 && imgOp.opacity <= 1);
+      assert.ok(imgOp.radius >= 0);
+    }
+
+    // Verify Sun icon (with PATH_ARC) is present in dark mode header & Canvas2DRenderer painted balanced frames
+    assert.ok(drawPaths.some((op) => op.cmds.some((c) => c.tag === PATH_ARC)), "Expected Sun/Search/Info arc paths");
+    assert.equal(spyCtx.saveDepth, 0, "Canvas2DRenderer must keep save/restore balanced");
+    assert.ok(spyCtx.calls.some((c) => c[0] === "stroke"), "Expected Canvas2DRenderer to stroke vector icons");
+    assert.ok(spyCtx.calls.some((c) => c[0] === "arc"), "Expected Canvas2DRenderer to draw Arc icon paths");
+
+    // Verify DomA11yMirror mounted decorative A11Y_ROLE_IMAGE nodes cleanly
+    const a11yImages = Array.from(a11y.nodes.values()).filter((n) => n.role === A11Y_ROLE_IMAGE);
+    assert.ok(a11yImages.length >= 7);
+    assert.equal(a11yImages[0].el.tagName, "SPAN");
+    assert.equal(a11yImages[0].el.getAttribute("role"), "img");
+    assert.equal(a11yImages[0].el.getAttribute("aria-hidden"), "true");
+
+    // 2. Switching to Light mode swaps the header Sun icon to Moon (with PATH_CUBIC_TO)
+    // and renders the registered RGBA8 badge via Canvas2DRenderer.drawImage
+    const lightBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Light mode");
+    assert.ok(lightBtn);
+    const fLight = clickAt(host, lightBtn, BTN_LEFT);
+    const lightPaths = fLight.renderOps.filter((op) => op.tag === OP_DRAW_PATH);
+    assert.ok(lightPaths.some((op) => op.cmds.some((c) => c.tag === PATH_CUBIC_TO)), "Expected Moon crescent CubicTo path in light mode");
+    assert.ok(spyCtx.calls.some((c) => c[0] === "drawImage"), "Expected Canvas2DRenderer to drawImage RGBA badge");
+
+    // 3. Opening modal dialog emits the Alert OP_DRAW_PATH (closed triangle)
+    const modalBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Open Dialog");
+    assert.ok(modalBtn);
+    const fModal = clickAt(host, modalBtn, BTN_LEFT);
+    const modalPaths = fModal.renderOps.filter((op) => op.tag === OP_DRAW_PATH);
+    assert.ok(modalPaths.some((op) => op.cmds.some((c) => c.tag === PATH_CLOSE)), "Expected Alert closed triangle path in modal");
+
+    // Dismiss modal, switch to Tokens tab, and confirm Tokens badge DrawImage renders inside bounds
+    host.enqueueEvent({ type: EV_KEY_DOWN, keyKind: KEY_ESCAPE, ch: 0 });
+    host.stepNow();
+    const tokensBtn = findNodeRect(f1, A11Y_ROLE_BUTTON, "Tokens");
+    assert.ok(tokensBtn);
+    const fTokens = clickAt(host, tokensBtn, BTN_LEFT);
+    const tokenImages = fTokens.renderOps.filter((op) => op.tag === OP_DRAW_IMAGE);
+    assert.ok(tokenImages.length >= 2, "Expected header + Tokens card DrawImage ops");
+    assert.ok(tokenImages.some((op) => op.rect.w >= 26 && op.rect.h >= 26));
+
+    // 4. Trap recovery re-instantiates DemoApp and re-emits CMD_REGISTER_IMAGE_RGBA automatically
+    const recovery = await host.callTrappableForTest((exports) => {
+      exports.ui_trigger_trap_for_test(0x54524150);
+    });
+    assert.equal(recovery.trapped, true);
+    assert.equal(recovery.recovered, true);
+    const recReg = recovery.frame.cmds.find((c) => c.tag === CMD_REGISTER_IMAGE_RGBA);
+    assert.ok(recReg, "Expected recovered instance to re-emit CMD_REGISTER_IMAGE_RGBA");
+    assert.equal(recReg.width, 16);
+    assert.equal(recReg.height, 16);
+    assert.equal(renderer.images.has(recReg.image), true);
+    assert.ok(recovery.frame.renderOps.some((op) => op.tag === OP_DRAW_PATH));
+    assert.ok(recovery.frame.renderOps.some((op) => op.tag === OP_DRAW_IMAGE && op.image === recReg.image));
+    assert.equal(spyCtx.saveDepth, 0);
+  } finally {
+    host.destroy();
+  }
+
+  // 5. Narrow 390px viewport fits all DrawPath & DrawImage ops without clipping/overflow
+  const narrowHost = await HemoUiHost.fromSource(wasmBytes, {
+    width: 390,
+    height: 640,
+    dpr: 2,
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+  });
+  try {
+    const fn1 = narrowHost.stepNow();
+    const narrowPaths = fn1.renderOps.filter((op) => op.tag === OP_DRAW_PATH);
+    const narrowImgs = fn1.renderOps.filter((op) => op.tag === OP_DRAW_IMAGE);
+    assert.ok(narrowPaths.length >= 3);
+    assert.ok(narrowImgs.length >= 1);
+    for (const op of [...narrowPaths, ...narrowImgs]) {
+      assert.ok(op.rect.w > 0 && op.rect.h > 0);
+      assert.ok(op.rect.x >= 0 && op.rect.y >= 0);
+      assert.ok(op.rect.x + op.rect.w <= 390, `Narrow op overflows 390px width: ${JSON.stringify(op.rect)}`);
+      assert.ok(op.rect.y + op.rect.h <= 640, `Narrow op overflows 640px height: ${JSON.stringify(op.rect)}`);
+    }
+  } finally {
+    narrowHost.destroy();
   }
 });

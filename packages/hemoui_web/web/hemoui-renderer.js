@@ -6,12 +6,20 @@
 import {
   ALIGN_CENTER,
   ALIGN_END,
+  OP_DRAW_IMAGE,
+  OP_DRAW_PATH,
   OP_DRAW_TEXT,
   OP_FILL_RECT,
   OP_POP_CLIP,
   OP_PUSH_CLIP,
   OP_SHADOW_RECT,
   OP_STROKE_RECT,
+  PATH_ARC,
+  PATH_CLOSE,
+  PATH_CUBIC_TO,
+  PATH_LINE_TO,
+  PATH_MOVE_TO,
+  PATH_QUAD_TO,
 } from "./hemoui-wire.js";
 
 const DEFAULT_FONT_FAMILY =
@@ -77,16 +85,189 @@ function drawTextOp(ctx, op, renderStrings, fontFamily, fallbackFontSize) {
   ctx.restore();
 }
 
+function drawPathOp(ctx, op) {
+  if (!op || !op.rect) return;
+  const { x, y, w, h } = op.rect;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !(w > 0 && Number.isFinite(w)) ||
+    !(h > 0 && Number.isFinite(h)) ||
+    !(op.viewW > 0 && Number.isFinite(op.viewW)) ||
+    !(op.viewH > 0 && Number.isFinite(op.viewH))
+  ) {
+    return;
+  }
+  if (!Array.isArray(op.cmds) || op.cmds.length === 0) return;
+
+  const scale = Math.min(w / op.viewW, h / op.viewH);
+  if (!(scale > 0 && Number.isFinite(scale))) return;
+  const ox = x + (w - op.viewW * scale) * 0.5;
+  const oy = y + (h - op.viewH * scale) * 0.5;
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.translate(ox, oy);
+  ctx.scale(scale, scale);
+
+  ctx.beginPath();
+  for (let i = 0; i < op.cmds.length; i++) {
+    const cmd = op.cmds[i];
+    switch (cmd.tag) {
+      case PATH_MOVE_TO:
+        ctx.moveTo(cmd.x, cmd.y);
+        break;
+      case PATH_LINE_TO:
+        ctx.lineTo(cmd.x, cmd.y);
+        break;
+      case PATH_QUAD_TO:
+        ctx.quadraticCurveTo(cmd.cx, cmd.cy, cmd.x, cmd.y);
+        break;
+      case PATH_CUBIC_TO:
+        ctx.bezierCurveTo(cmd.c1x, cmd.c1y, cmd.c2x, cmd.c2y, cmd.x, cmd.y);
+        break;
+      case PATH_ARC:
+        if (cmd.r >= 0 && typeof ctx.arc === "function") {
+          ctx.arc(cmd.cx, cmd.cy, cmd.r, cmd.startAngle, cmd.endAngle, Boolean(cmd.ccw));
+        }
+        break;
+      case PATH_CLOSE:
+        ctx.closePath();
+        break;
+      default:
+        break;
+    }
+  }
+
+  if (op.fillColor && op.fillColor.a > 0) {
+    ctx.fillStyle = rgbaCss(op.fillColor);
+    ctx.fill(op.fillEvenOdd ? "evenodd" : "nonzero");
+  }
+  if (
+    op.strokeColor &&
+    op.strokeColor.a > 0 &&
+    Number.isFinite(op.strokeWidth) &&
+    op.strokeWidth > 0
+  ) {
+    ctx.strokeStyle = rgbaCss(op.strokeColor);
+    ctx.lineWidth = op.strokeWidth;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawImageOp(ctx, op, imageStore) {
+  if (!op || !op.rect) return;
+  const { x, y, w, h } = op.rect;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !(w > 0 && Number.isFinite(w)) ||
+    !(h > 0 && Number.isFinite(h))
+  ) {
+    return;
+  }
+  if (!Number.isFinite(op.opacity) || op.opacity <= 0) return;
+
+  const radius = Number.isFinite(op.radius) && op.radius > 0 ? op.radius : 0;
+  ctx.save();
+  roundedRectPath(ctx, x, y, w, h, radius);
+  ctx.clip();
+  ctx.globalAlpha = Math.max(0, Math.min(1, op.opacity));
+
+  const entry = imageStore ? imageStore.get(op.image) : null;
+  if (entry && entry.drawable && typeof ctx.drawImage === "function") {
+    ctx.drawImage(entry.drawable, x, y, w, h);
+  } else {
+    ctx.fillStyle = "rgba(148, 163, 184, 0.16)";
+    if (typeof ctx.fillRect === "function") {
+      ctx.fillRect(x, y, w, h);
+    } else {
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
+function createRgbaDrawable(doc, width, height, rgbaBytes) {
+  if (!(width > 0 && height > 0) || !rgbaBytes) return null;
+  if (doc && typeof doc.createElement === "function") {
+    try {
+      const c = doc.createElement("canvas");
+      c.width = width;
+      c.height = height;
+      const cctx = typeof c.getContext === "function" ? c.getContext("2d") : null;
+      if (cctx && typeof cctx.putImageData === "function") {
+        let imgData = null;
+        if (typeof cctx.createImageData === "function") {
+          imgData = cctx.createImageData(width, height);
+          imgData.data.set(rgbaBytes);
+        } else if (typeof ImageData === "function") {
+          const clamped = rgbaBytes instanceof Uint8ClampedArray
+            ? rgbaBytes
+            : new Uint8ClampedArray(rgbaBytes);
+          imgData = new ImageData(clamped, width, height);
+        }
+        if (imgData) {
+          cctx.putImageData(imgData, 0, 0);
+          return c;
+        }
+      }
+    } catch {
+      // Fall back to raw descriptor in headless/mock environments
+    }
+  }
+  return { kind: "rgba", width, height, pixels: rgbaBytes };
+}
+
 export class Canvas2DRenderer {
   constructor(canvas, options = {}) {
     this.backendName = "canvas2d";
     this.canvas = canvas;
+    this.doc = canvas?.ownerDocument ?? options.document ?? (typeof document !== "undefined" ? document : null);
     this.ctx = canvas.getContext("2d", { alpha: true });
     this.fontFamily = options.fontFamily ?? DEFAULT_FONT_FAMILY;
     this.fontSize = options.fontSize ?? DEFAULT_FONT_SIZE;
+    this.images = new Map();
     this.width = 0;
     this.height = 0;
     this.dpr = 1;
+  }
+
+  setImageRgba(imageId, width, height, rgbaBytes) {
+    const drawable = createRgbaDrawable(this.doc, width, height, rgbaBytes);
+    if (!drawable) {
+      this.images.delete(imageId);
+      return;
+    }
+    this.images.set(imageId, { drawable, width, height });
+  }
+
+  setImageDrawable(imageId, drawable) {
+    if (!drawable) {
+      this.images.delete(imageId);
+      return;
+    }
+    this.images.set(imageId, { drawable });
+  }
+
+  removeImage(imageId) {
+    this.images.delete(imageId);
+  }
+
+  exportImages() {
+    return new Map(this.images);
+  }
+
+  importImages(map) {
+    if (!map) return;
+    for (const [id, entry] of map.entries()) {
+      this.images.set(id, entry);
+    }
   }
 
   resize(width, height, dpr) {
@@ -188,6 +369,14 @@ export class Canvas2DRenderer {
           drawTextOp(ctx, op, renderStrings, this.fontFamily, this.fontSize);
           break;
         }
+        case OP_DRAW_PATH: {
+          drawPathOp(ctx, op);
+          break;
+        }
+        case OP_DRAW_IMAGE: {
+          drawImageOp(ctx, op, this.images);
+          break;
+        }
         default:
           break;
       }
@@ -201,6 +390,7 @@ export class Canvas2DRenderer {
 
   destroy() {
     this.ctx = null;
+    this.images.clear();
   }
 }
 
@@ -309,6 +499,7 @@ export class WebGPURenderer {
     this.backendName = "webgpu";
     this.canvas = canvas;
     this.textCanvas = textCanvas;
+    this.doc = canvas?.ownerDocument ?? textCanvas?.ownerDocument ?? options.document ?? (typeof document !== "undefined" ? document : null);
     this.textCtx = textCanvas.getContext("2d", { alpha: true });
     this.gpuContext = gpuContext;
     this.device = device;
@@ -321,6 +512,7 @@ export class WebGPURenderer {
     this.bindGroup = this._createBindGroup();
     this.fontFamily = options.fontFamily ?? DEFAULT_FONT_FAMILY;
     this.fontSize = options.fontSize ?? DEFAULT_FONT_SIZE;
+    this.images = new Map();
     this.width = 0;
     this.height = 0;
     this.dpr = 1;
@@ -441,6 +633,38 @@ export class WebGPURenderer {
     }
   }
 
+  setImageRgba(imageId, width, height, rgbaBytes) {
+    const drawable = createRgbaDrawable(this.doc, width, height, rgbaBytes);
+    if (!drawable) {
+      this.images.delete(imageId);
+      return;
+    }
+    this.images.set(imageId, { drawable, width, height });
+  }
+
+  setImageDrawable(imageId, drawable) {
+    if (!drawable) {
+      this.images.delete(imageId);
+      return;
+    }
+    this.images.set(imageId, { drawable });
+  }
+
+  removeImage(imageId) {
+    this.images.delete(imageId);
+  }
+
+  exportImages() {
+    return new Map(this.images);
+  }
+
+  importImages(map) {
+    if (!map) return;
+    for (const [id, entry] of map.entries()) {
+      this.images.set(id, entry);
+    }
+  }
+
   measureText(text, fontSize = this.fontSize) {
     if (!this.textCtx) {
       return { w: text.length * fontSize * 0.6, h: fontSize * 1.4 };
@@ -546,6 +770,16 @@ export class WebGPURenderer {
             drawTextOp(textCtx, op, renderStrings, this.fontFamily, this.fontSize);
           }
           break;
+        case OP_DRAW_PATH:
+          if (textCtx) {
+            drawPathOp(textCtx, op);
+          }
+          break;
+        case OP_DRAW_IMAGE:
+          if (textCtx) {
+            drawImageOp(textCtx, op, this.images);
+          }
+          break;
         default:
           break;
       }
@@ -596,6 +830,7 @@ export class WebGPURenderer {
 
   destroy() {
     this.lost = true;
+    this.images.clear();
     try {
       this.instanceBuf?.destroy();
       this.uniformBuf?.destroy();

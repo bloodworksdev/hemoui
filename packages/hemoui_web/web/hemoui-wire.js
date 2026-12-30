@@ -3,6 +3,11 @@
 export const PROTOCOL_MAGIC = 0x57495548; // "HUIW" little-endian
 export const PROTOCOL_VERSION = 1;
 
+export const MAX_PATH_CMDS_PER_OP = 4096;
+export const MAX_PATH_CMDS_TOTAL = 65536;
+export const MAX_IMAGE_DIM = 4096;
+export const MAX_IMAGE_BYTES = 4194304;
+
 export const BATCH_FLAG_RESYNC_A11Y = 1;
 
 export const FRAME_FLAG_FULL_A11Y_RESET = 1;
@@ -48,6 +53,15 @@ export const OP_STROKE_RECT = 2;
 export const OP_PUSH_CLIP = 3;
 export const OP_POP_CLIP = 4;
 export const OP_DRAW_TEXT = 5;
+export const OP_DRAW_PATH = 6;
+export const OP_DRAW_IMAGE = 7;
+
+export const PATH_MOVE_TO = 0;
+export const PATH_LINE_TO = 1;
+export const PATH_QUAD_TO = 2;
+export const PATH_CUBIC_TO = 3;
+export const PATH_ARC = 4;
+export const PATH_CLOSE = 5;
 
 export const ALIGN_START = 0;
 export const ALIGN_CENTER = 1;
@@ -61,6 +75,7 @@ export const A11Y_ROLE_BUTTON = 3;
 export const A11Y_ROLE_TEXT_INPUT = 4;
 export const A11Y_ROLE_SCROLL_AREA = 5;
 export const A11Y_ROLE_DIALOG = 6;
+export const A11Y_ROLE_IMAGE = 7;
 
 export const A11Y_UPSERT = 0;
 export const A11Y_REMOVE = 1;
@@ -72,6 +87,9 @@ export const CMD_SET_IME_AREA = 2;
 export const CMD_HTTP_REQUEST = 3;
 export const CMD_SET_TIMER = 4;
 export const CMD_REQUEST_REDRAW = 5;
+export const CMD_REGISTER_IMAGE_URI = 6;
+export const CMD_REGISTER_IMAGE_RGBA = 7;
+export const CMD_RELEASE_IMAGE = 8;
 
 export const CURSOR_DEFAULT = 0;
 export const CURSOR_POINTER = 1;
@@ -407,6 +425,7 @@ export function decodeFramePacket(bytes) {
 
   const opCount = r.u32();
   const renderOps = new Array(opCount);
+  let totalPathCmds = 0;
   for (let i = 0; i < opCount; i++) {
     const tag = r.u8();
     switch (tag) {
@@ -450,6 +469,97 @@ export function decodeFramePacket(bytes) {
           mono: r.u8() !== 0,
         };
         break;
+      case OP_DRAW_PATH: {
+        const rect = r.rect();
+        const viewW = r.f32();
+        const viewH = r.f32();
+        if (!(viewW > 0 && viewH > 0)) {
+          throw new RangeError(`Invalid HemoUI DrawPath viewBox (${viewW}x${viewH})`);
+        }
+        const fillColor = r.color();
+        const strokeColor = r.color();
+        const strokeWidth = r.f32();
+        if (!(strokeWidth >= 0)) {
+          throw new RangeError(`Invalid HemoUI DrawPath strokeWidth (${strokeWidth})`);
+        }
+        const fillEvenOdd = r.u8() !== 0;
+        const cmdCount = r.u32();
+        if (cmdCount > MAX_PATH_CMDS_PER_OP) {
+          throw new RangeError(`HemoUI DrawPath cmdCount exceeds limit (${cmdCount} > ${MAX_PATH_CMDS_PER_OP})`);
+        }
+        if (totalPathCmds + cmdCount > MAX_PATH_CMDS_TOTAL) {
+          throw new RangeError(`HemoUI total PathCmds exceeds limit (${totalPathCmds + cmdCount} > ${MAX_PATH_CMDS_TOTAL})`);
+        }
+        totalPathCmds += cmdCount;
+        const cmds = new Array(cmdCount);
+        for (let j = 0; j < cmdCount; j++) {
+          const ptag = r.u8();
+          switch (ptag) {
+            case PATH_MOVE_TO:
+            case PATH_LINE_TO:
+              cmds[j] = { tag: ptag, x: r.f32(), y: r.f32() };
+              break;
+            case PATH_QUAD_TO:
+              cmds[j] = { tag: ptag, cx: r.f32(), cy: r.f32(), x: r.f32(), y: r.f32() };
+              break;
+            case PATH_CUBIC_TO:
+              cmds[j] = {
+                tag: ptag,
+                c1x: r.f32(),
+                c1y: r.f32(),
+                c2x: r.f32(),
+                c2y: r.f32(),
+                x: r.f32(),
+                y: r.f32(),
+              };
+              break;
+            case PATH_ARC: {
+              const cx = r.f32();
+              const cy = r.f32();
+              const radius = r.f32();
+              if (!(radius >= 0)) {
+                throw new RangeError(`Invalid HemoUI PathCmd.Arc radius (${radius})`);
+              }
+              const startAngle = r.f32();
+              const endAngle = r.f32();
+              const ccw = r.u8() !== 0;
+              cmds[j] = { tag: ptag, cx, cy, r: radius, startAngle, endAngle, ccw };
+              break;
+            }
+            case PATH_CLOSE:
+              cmds[j] = { tag: ptag };
+              break;
+            default:
+              throw new Error(`Unknown HemoUI path cmd tag: ${ptag}`);
+          }
+        }
+        renderOps[i] = {
+          tag,
+          rect,
+          viewW,
+          viewH,
+          fillColor,
+          strokeColor,
+          strokeWidth,
+          fillEvenOdd,
+          cmds,
+        };
+        break;
+      }
+      case OP_DRAW_IMAGE: {
+        const rect = r.rect();
+        const image = r.u32();
+        const radius = r.f32();
+        if (!(radius >= 0)) {
+          throw new RangeError(`Invalid HemoUI DrawImage radius (${radius})`);
+        }
+        const opacity = r.f32();
+        if (!(opacity >= 0 && opacity <= 1)) {
+          throw new RangeError(`Invalid HemoUI DrawImage opacity (${opacity})`);
+        }
+        renderOps[i] = { tag, rect, image, radius, opacity };
+        break;
+      }
       default:
         throw new Error(`Unknown HemoUI render op tag: ${tag}`);
     }
@@ -519,6 +629,33 @@ export function decodeFramePacket(bytes) {
         break;
       case CMD_REQUEST_REDRAW:
         cmds[i] = { tag, window: r.u32() };
+        break;
+      case CMD_REGISTER_IMAGE_URI:
+        cmds[i] = { tag, image: r.u32(), uri: r.str() };
+        break;
+      case CMD_REGISTER_IMAGE_RGBA: {
+        const image = r.u32();
+        const width = r.u32();
+        const height = r.u32();
+        const pixelLen = r.u32();
+        if (width === 0 || height === 0) {
+          throw new RangeError(`Invalid HemoUI image dimensions (${width}x${height})`);
+        }
+        if (width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM) {
+          throw new RangeError(`HemoUI image dimensions exceed limit (${width}x${height} > ${MAX_IMAGE_DIM})`);
+        }
+        const expected = width * height * 4;
+        if (pixelLen > MAX_IMAGE_BYTES || pixelLen !== expected) {
+          throw new RangeError(`HemoUI image pixelLen invalid (${pixelLen}, expected ${expected})`);
+        }
+        r.need(pixelLen);
+        const pixels = r.bytes.slice(r.pos, r.pos + pixelLen);
+        r.pos += pixelLen;
+        cmds[i] = { tag, image, width, height, pixels };
+        break;
+      }
+      case CMD_RELEASE_IMAGE:
+        cmds[i] = { tag, image: r.u32() };
         break;
       default:
         throw new Error(`Unknown HemoUI host cmd tag: ${tag}`);

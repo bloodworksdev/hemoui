@@ -5,13 +5,16 @@ priv fn build_steady_frame(
     btn_style: StyleId,
     lbl_style: StyleId,
     inp_style: StyleId,
+    img_id: ImageId,
 ) needs { TextEngine } fails { UiError } {
     let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 800.0, h: 600.0 })
     let _ = UiRuntime.column(mut rt, 10u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.with_pad(LayoutSpec.auto(), Edges.all(16.0)), 8.0)) { mut u =>
         let _ = UiRuntime.label(mut u, 11u64, "Dashboard", lbl_style, LayoutSpec.fixed(200.0, 24.0))
         let _ = UiRuntime.row(mut u, 12u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.fixed(400.0, 40.0), 12.0)) { mut r =>
+            let _ = UiRuntime.icon(mut r, 16u64, IconKind.Search, lbl_style, LayoutSpec.fixed(20.0, 20.0))
             let _ = UiRuntime.button(mut r, 13u64, "Save", btn_style, LayoutSpec.fixed(100.0, 36.0), false)
             let _ = UiRuntime.button(mut r, 14u64, "Cancel", btn_style, LayoutSpec.fixed(100.0, 36.0), false)
+            let _ = UiRuntime.image(mut r, 17u64, img_id, lbl_style, LayoutSpec.fixed(16.0, 16.0), 1.0)
         }?
         let _ = UiRuntime.text_input(mut u, 15u64, "Search...", inp_style, LayoutSpec.fixed(260.0, 32.0), false)
     }?
@@ -24,8 +27,9 @@ priv fn run_zero_alloc_steady_frame(
     btn_style: StyleId,
     lbl_style: StyleId,
     inp_style: StyleId,
+    img_id: ImageId,
 ) needs { TextEngine } fails { UiError } {
-    build_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
+    build_steady_frame(mut rt, btn_style, lbl_style, inp_style, img_id)?
 }
 
 test "persistent StyleSheet supports hover_color, hover_border, active, focus_visible, disabled, and sRGB blending" {
@@ -459,14 +463,317 @@ test "steady-state frame allocates zero heap memory (@budget max_heap_allocs: 0)
         let lbl_style = StyleSheet.insert(mut rt.styles, move StyleRule.plain(Color.transparent(), Color.white()))
         let inp_style = StyleSheet.insert(mut rt.styles, move StyleRule.plain(Color.rgb(20u8, 20u8, 25u8), Color.white()))
 
+        let pixels = Vec.with_capacity<u8>(16)
+        for _ in 0..16 {
+            pixels.push(255u8)
+        }
+        let img_id = UiRuntime.register_image_rgba(mut rt, 2u32, 2u32, move pixels)
+        assert ImageId.is_some(img_id)
+
         // Warm-up frames allocate initial retained slots & scratch capacities
-        build_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
-        build_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
+        build_steady_frame(mut rt, btn_style, lbl_style, inp_style, img_id)?
+        build_steady_frame(mut rt, btn_style, lbl_style, inp_style, img_id)?
 
         // Steady-state frame MUST perform 0 heap allocations
-        run_zero_alloc_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
-        assert !rt.render_list.ops.is_empty()
+        run_zero_alloc_steady_frame(mut rt, btn_style, lbl_style, inp_style, img_id)?
+        let saw_path = false
+        let saw_image = false
+        for i in 0..rt.render_list.ops.len() {
+            match rt.render_list.ops[i] {
+                .DrawPath { .. } => { saw_path = true },
+                .DrawImage { .. } => { saw_image = true },
+                _ => {},
+            }
+        }
+        assert saw_path
+        assert saw_image
         assert rt.a11y_deltas.is_empty()
+    }
+}
+
+priv fn assert_path_cmd_finite(cmd: PathCmd) -> bool {
+    match cmd {
+        .MoveTo { x, y } => x.is_finite() && y.is_finite(),
+        .LineTo { x, y } => x.is_finite() && y.is_finite(),
+        .QuadTo { cx, cy, x, y } => cx.is_finite() && cy.is_finite() && x.is_finite() && y.is_finite(),
+        .CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+            c1x.is_finite() && c1y.is_finite() && c2x.is_finite() && c2y.is_finite() && x.is_finite() && y.is_finite()
+        },
+        .Arc { cx, cy, r, start_angle, end_angle, .. } => {
+            cx.is_finite() && cy.is_finite() && r.is_finite() && r >= 0.0 && start_angle.is_finite() && end_angle.is_finite()
+        },
+        .Close => true,
+    }
+}
+
+test "all 12 IconKinds emit valid finite DrawPath commands with MoveTo before every Arc" {
+    let kinds: [IconKind; 12] = [
+        .Sun,
+        .Moon,
+        .Search,
+        .Close,
+        .Check,
+        .Chevron,
+        .ChevronDown,
+        .ChevronLeft,
+        .ChevronUp,
+        .Info,
+        .Alert,
+        .Refresh,
+    ]
+    let list = RenderList.with_capacity(32, 8)
+    let box_rect = Rect { x: 4.0, y: 8.0, w: 24.0, h: 24.0 }
+    let tint = Color.rgb(220u8, 230u8, 240u8)
+
+    for i in 0..12 {
+        let kind = kinds[i]
+        let tag = IconKind.to_u8(kind)
+        assert tag == i.to_u8()
+        assert IconKind.from_u8(tag) == kind
+        assert !IconKind.default_label(kind).is_empty()
+
+        let before_ops = list.ops.len()
+        let before_cmds = list.path_cmds.len()
+        emit_builtin_icon_path(kind, box_rect, tint, mut list)
+        assert list.ops.len() == before_ops + 1
+        assert list.path_cmds.len() > before_cmds
+
+        match list.ops[before_ops] {
+            .DrawPath { rect, view_w, view_h, cmd_start, cmd_len, stroke_color, stroke_width, .. } => {
+                assert rect == box_rect
+                assert view_w == 24.0
+                assert view_h == 24.0
+                assert stroke_color == tint
+                assert stroke_width == 2.0
+                assert cmd_start.to_u64() == before_cmds
+                assert cmd_len > 0u32
+                let end_idx = cmd_start.to_u64() + cmd_len.to_u64()
+                assert end_idx == list.path_cmds.len()
+                for c in cmd_start.to_u64()..end_idx {
+                    assert assert_path_cmd_finite(list.path_cmds[c])
+                    if list.path_cmds[c] is .Arc { .. } {
+                        assert c > cmd_start.to_u64()
+                        assert list.path_cmds[c - 1] is .MoveTo { .. }
+                    }
+                }
+            },
+            _ => assert false,
+        }
+    }
+
+    assert IconKind.from_u8(255u8) == .Info
+
+    RenderList.clear_for(mut list, WindowId.primary())
+    assert list.ops.is_empty()
+    assert list.path_cmds.is_empty()
+}
+
+test "RenderList.push_path rejects invalid dimensions, negative Arc radius, and non-finite floats" {
+    let list = RenderList.with_capacity(8, 4)
+    let valid_cmds: [PathCmd; 2] = [
+        PathCmd.MoveTo { x: 0.0, y: 0.0 },
+        PathCmd.LineTo { x: 10.0, y: 10.0 },
+    ]
+    let rect = Rect { x: 0.0, y: 0.0, w: 16.0, h: 16.0 }
+    let nan = std.f32.from_bits(2143289344u32)
+
+    RenderList.push_path(mut list, rect, 0.0, 24.0, valid_cmds, Color.white(), Color.transparent(), 0.0, false)
+    RenderList.push_path(mut list, rect, 24.0, -1.0, valid_cmds, Color.white(), Color.transparent(), 0.0, false)
+    RenderList.push_path(mut list, rect, nan, 24.0, valid_cmds, Color.white(), Color.transparent(), 0.0, false)
+    RenderList.push_path(mut list, rect, 24.0, 24.0, valid_cmds, Color.white(), Color.white(), -1.0, false)
+    RenderList.push_path(mut list, rect, 24.0, 24.0, valid_cmds, Color.white(), Color.white(), nan, false)
+    RenderList.push_path(mut list, Rect { x: nan, y: 0.0, w: 16.0, h: 16.0 }, 24.0, 24.0, valid_cmds, Color.white(), Color.transparent(), 0.0, false)
+
+    let bad_arc: [PathCmd; 2] = [
+        PathCmd.MoveTo { x: 12.0, y: 12.0 },
+        PathCmd.Arc { cx: 12.0, cy: 12.0, r: -2.0, start_angle: 0.0, end_angle: 3.14, ccw: false },
+    ]
+    RenderList.push_path(mut list, rect, 24.0, 24.0, bad_arc, Color.transparent(), Color.white(), 2.0, false)
+
+    let bad_nan_cmd: [PathCmd; 1] = [PathCmd.MoveTo { x: nan, y: 1.0 }]
+    RenderList.push_path(mut list, rect, 24.0, 24.0, bad_nan_cmd, Color.transparent(), Color.white(), 2.0, false)
+
+    assert list.ops.is_empty()
+    assert list.path_cmds.is_empty()
+
+    RenderList.push_path(mut list, rect, 24.0, 24.0, valid_cmds, Color.transparent(), Color.white(), 2.0, false)
+    assert list.ops.len() == 1
+    assert list.path_cmds.len() == 2
+}
+
+test "image registry validates URI/RGBA bounds, tracks intrinsic size, and supports release" {
+    let rt = UiRuntime.new()
+    let nan = std.f32.from_bits(2143289344u32)
+
+    assert ImageId.is_none(UiRuntime.register_image_uri(mut rt, "", Size { w: 16.0, h: 16.0 }))
+    assert ImageId.is_none(UiRuntime.register_image_uri(mut rt, "data:image/png;base64,AA==", Size { w: -4.0, h: 16.0 }))
+    assert ImageId.is_none(UiRuntime.register_image_uri(mut rt, "data:image/png;base64,AA==", Size { w: nan, h: 16.0 }))
+
+    let uri_id = UiRuntime.register_image_uri(mut rt, "https://example.invalid/logo.png", Size { w: 48.0, h: 32.0 })
+    assert ImageId.is_some(uri_id)
+    assert UiRuntime.image_size_of(rt, uri_id) == Size { w: 48.0, h: 32.0 }
+
+    let empty_px: Vec<u8> = []
+    assert ImageId.is_none(UiRuntime.register_image_rgba(mut rt, 0u32, 4u32, move empty_px))
+    let wrong_px: Vec<u8> = [1u8, 2u8, 3u8]
+    assert ImageId.is_none(UiRuntime.register_image_rgba(mut rt, 1u32, 1u32, move wrong_px))
+    let too_big_dim: Vec<u8> = []
+    assert ImageId.is_none(UiRuntime.register_image_rgba(mut rt, 4097u32, 1u32, move too_big_dim))
+
+    let good_px = Vec.with_capacity<u8>(64)
+    for _ in 0..64 {
+        good_px.push(200u8)
+    }
+    let rgba_id = UiRuntime.register_image_rgba(mut rt, 4u32, 4u32, move good_px)
+    assert ImageId.is_some(rgba_id)
+    assert UiRuntime.image_size_of(rt, rgba_id) == Size { w: 4.0, h: 4.0 }
+
+    UiRuntime.release_image(mut rt, rgba_id)
+    assert UiRuntime.image_size_of(rt, rgba_id) == Size.zero()
+    UiRuntime.release_image(mut rt, rgba_id)
+
+    assert rt.pending_cmds.len() == 3
+    assert rt.pending_cmds[0] is .RegisterImageUri { .. }
+    assert rt.pending_cmds[1] is .RegisterImageRgba { .. }
+    assert rt.pending_cmds[2] is .ReleaseImage { .. }
+}
+
+test "icon and image widgets handle auto/fixed layout, image swaps, release, borders, clips, and a11y" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.new()
+        let icon_style = StyleSheet.insert(mut rt.styles, move StyleRule {
+            base: StateSlot.with_opacity(
+                StateSlot.with_fg(StateSlot.empty(), Color.rgb(100u8, 200u8, 255u8)),
+                0.5,
+            ),
+            hover: StateSlot.empty(),
+            active: StateSlot.empty(),
+            focus_visible: StateSlot.empty(),
+            disabled: StateSlot.empty(),
+        })
+        let img_style = StyleSheet.insert(mut rt.styles, move StyleRule {
+            base: StateSlot.with_opacity(
+                StateSlot.with_radius(
+                    StateSlot.with_border(StateSlot.empty(), Color.white(), 2.0),
+                    10.0,
+                ),
+                0.8,
+            ),
+            hover: StateSlot.empty(),
+            active: StateSlot.empty(),
+            focus_visible: StateSlot.empty(),
+            disabled: StateSlot.empty(),
+        })
+
+        let px_a = Vec.with_capacity<u8>(16)
+        for _ in 0..16 { px_a.push(255u8) }
+        let img_a = UiRuntime.register_image_rgba(mut rt, 2u32, 2u32, move px_a)
+        let img_b = UiRuntime.register_image_uri(mut rt, "asset://badge.png", Size { w: 40.0, h: 20.0 })
+
+        // Frame 1: auto-sized image uses intrinsic 2x2, decorative vs labeled a11y, inside ScrollView clip
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 300.0, h: 200.0 })
+        let _ = UiRuntime.scroll_view(mut rt, 1u64, StyleId.default_id(), LayoutSpec.fixed(200.0, 120.0)) { mut s =>
+            let dec_icon = UiRuntime.icon(mut s, 2u64, IconKind.Sun, icon_style, LayoutSpec.auto())
+            let lab_icon = UiRuntime.icon_labeled(mut s, 3u64, IconKind.Alert, "Warning", icon_style, LayoutSpec.fixed(24.0, 24.0))
+            let auto_img = UiRuntime.image(mut s, 4u64, img_a, img_style, LayoutSpec.auto(), 0.5)
+            let lab_img = UiRuntime.image_labeled(mut s, 5u64, img_b, "Badge", img_style, LayoutSpec.fixed(50.0, 30.0), 1.0)
+            assert dec_icon.id != lab_icon.id
+            assert auto_img.id != lab_img.id
+        }?
+        UiRuntime.end_frame(mut rt)?
+        assert UiRuntime.layout_pass_count(rt) == 1
+
+        // Verify A11y roles & labels (decorative -> NODE_NONE_INDEX, labeled -> non-empty string)
+        let saw_dec_icon = false
+        let saw_lab_icon = false
+        let saw_dec_img = false
+        let saw_lab_img = false
+        for i in 0..rt.a11y_nodes.len() {
+            let n = rt.a11y_nodes[i]
+            if n.role == A11Y_ROLE_IMAGE {
+                if n.name_index == NODE_NONE_INDEX {
+                    if n.bounds.w == 16.0 { saw_dec_icon = true }
+                    if n.bounds.w == 2.0 { saw_dec_img = true }
+                } else {
+                    let lbl = rt.a11y_strings[n.name_index.to_u64()]
+                    if lbl == "Warning" { saw_lab_icon = true }
+                    if lbl == "Badge" { saw_lab_img = true }
+                }
+            }
+        }
+        assert saw_dec_icon
+        assert saw_lab_icon
+        assert saw_dec_img
+        assert saw_lab_img
+
+        // Verify PushClip / PopClip wrap DrawPath and DrawImage, style fg/opacity propagated,
+        // and DrawImage rect/radius are inset by border_width (2.0).
+        let clip_depth: i32 = 0
+        let clipped_paths: u64 = 0
+        let clipped_imgs: u64 = 0
+        let saw_inset_img = false
+        for i in 0..rt.render_list.ops.len() {
+            match rt.render_list.ops[i] {
+                .PushClip { .. } => { clip_depth += 1 },
+                .PopClip => { clip_depth -= 1 },
+                .DrawPath { stroke_color, .. } => {
+                    if clip_depth > 0 { clipped_paths += 1 }
+                    assert stroke_color.a >= 127u8 && stroke_color.a <= 129u8
+                },
+                .DrawImage { rect, image, radius, opacity } => {
+                    if clip_depth > 0 { clipped_imgs += 1 }
+                    if image == img_b {
+                        // 50x30 inset by border_width=2 -> 46x26, radius 10-2=8, opacity 0.8*1.0=0.8
+                        assert rect.w == 46.0
+                        assert rect.h == 26.0
+                        assert radius == 8.0
+                        assert opacity >= 0.79 && opacity <= 0.81
+                        saw_inset_img = true
+                    }
+                },
+                _ => {},
+            }
+        }
+        assert clip_depth == 0
+        assert clipped_paths == 2
+        assert clipped_imgs == 1 // img_a is 2x2 so inset by 2.0 on each side yields 0x0 -> skipped cleanly
+        assert saw_inset_img
+
+        // Frame 2: swap auto_img from img_a (2x2) to img_b (40x20) -> MUST trigger layout pass!
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 300.0, h: 200.0 })
+        let _ = UiRuntime.scroll_view(mut rt, 1u64, StyleId.default_id(), LayoutSpec.fixed(200.0, 120.0)) { mut s =>
+            let _ = UiRuntime.icon(mut s, 2u64, IconKind.Sun, icon_style, LayoutSpec.auto())
+            let _ = UiRuntime.icon_labeled(mut s, 3u64, IconKind.Alert, "Warning", icon_style, LayoutSpec.fixed(24.0, 24.0))
+            let swapped = UiRuntime.image(mut s, 4u64, img_b, img_style, LayoutSpec.auto(), 0.5)
+            let _ = UiRuntime.image_labeled(mut s, 5u64, img_b, "Badge", img_style, LayoutSpec.fixed(50.0, 30.0), 1.0)
+            assert swapped.rect.w == 2.0
+            assert swapped.rect.h == 2.0
+        }?
+        UiRuntime.end_frame(mut rt)?
+        assert UiRuntime.layout_pass_count(rt) == 2
+
+        // Frame 3: verify updated layout box on next frame AND release img_b; fixed image MUST NOT emit DrawImage after release
+        UiRuntime.release_image(mut rt, img_b)
+        let nan = std.f32.from_bits(2143289344u32)
+        let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 300.0, h: 200.0 })
+        let _ = UiRuntime.scroll_view(mut rt, 1u64, StyleId.default_id(), LayoutSpec.fixed(200.0, 120.0)) { mut s =>
+            let _ = UiRuntime.icon(mut s, 2u64, IconKind.Sun, icon_style, LayoutSpec.auto())
+            let _ = UiRuntime.icon_labeled(mut s, 3u64, IconKind.Alert, "Warning", icon_style, LayoutSpec.fixed(24.0, 24.0))
+            let swapped_after = UiRuntime.image(mut s, 4u64, img_b, img_style, LayoutSpec.auto(), 0.5)
+            assert swapped_after.rect.w == 40.0
+            assert swapped_after.rect.h == 20.0
+            let _ = UiRuntime.image_labeled(mut s, 5u64, img_b, "Badge", img_style, LayoutSpec.fixed(50.0, 30.0), 1.0)
+            let _ = UiRuntime.image(mut s, 6u64, img_a, StyleId.default_id(), LayoutSpec.fixed(12.0, 12.0), nan)
+        }?
+        UiRuntime.end_frame(mut rt)?
+
+        let draw_image_count: u64 = 0
+        for i in 0..rt.render_list.ops.len() {
+            if rt.render_list.ops[i] is .DrawImage { .. } {
+                draw_image_count += 1
+            }
+        }
+        assert draw_image_count == 0
     }
 }
 

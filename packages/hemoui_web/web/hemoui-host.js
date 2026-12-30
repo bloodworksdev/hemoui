@@ -6,6 +6,9 @@ import { Canvas2DRenderer, createRenderer } from "./hemoui-renderer.js";
 import {
   BATCH_FLAG_RESYNC_A11Y,
   CMD_HTTP_REQUEST,
+  CMD_REGISTER_IMAGE_RGBA,
+  CMD_REGISTER_IMAGE_URI,
+  CMD_RELEASE_IMAGE,
   CMD_REQUEST_REDRAW,
   CMD_SET_CLIPBOARD,
   CMD_SET_CURSOR,
@@ -65,6 +68,7 @@ export class HemoUiHost {
     this.a11y = options.a11y ?? null;
     this.surfaceCanvas = options.surfaceCanvas ?? null;
     this.container = options.container ?? null;
+    this.loadImageImpl = options.loadImage ?? null;
 
     this.width = options.width ?? 800;
     this.height = options.height ?? 600;
@@ -90,6 +94,10 @@ export class HemoUiHost {
     this._scheduledRaf = null;
     this._timers = new Map();
     this._fetches = new Map();
+    this._imageTokens = new Map();
+    this._imageFetches = new Map();
+    this._ownedBitmaps = new Map();
+    this._nextImageToken = 1;
     this._domCleanups = [];
     this._composing = false;
   }
@@ -184,6 +192,25 @@ export class HemoUiHost {
       }
     }
     this._fetches.clear();
+    for (const ctrl of this._imageFetches.values()) {
+      try {
+        ctrl.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    this._imageFetches.clear();
+    this._imageTokens.clear();
+    for (const bmp of this._ownedBitmaps.values()) {
+      try {
+        if (typeof bmp?.close === "function") {
+          bmp.close();
+        }
+      } catch {
+        // Ignore close errors
+      }
+    }
+    this._ownedBitmaps.clear();
   }
 
   // Per docs/blood/guide/ffi.md: once any Wasm export traps or throws, the instance is
@@ -356,10 +383,170 @@ export class HemoUiHost {
         case CMD_REQUEST_REDRAW:
           this.scheduleFrame();
           break;
+        case CMD_REGISTER_IMAGE_URI:
+          this._runRegisterImageUri(cmd, gen);
+          break;
+        case CMD_REGISTER_IMAGE_RGBA:
+          this._invalidateImage(cmd.image);
+          this.renderer?.setImageRgba?.(cmd.image, cmd.width, cmd.height, cmd.pixels);
+          break;
+        case CMD_RELEASE_IMAGE:
+          this._invalidateImage(cmd.image);
+          this.renderer?.removeImage?.(cmd.image);
+          break;
         default:
           break;
       }
     }
+  }
+
+  _invalidateImage(imageId) {
+    const token = this._nextImageToken++;
+    this._imageTokens.set(imageId, token);
+    const ctrl = this._imageFetches.get(imageId);
+    if (ctrl) {
+      this._imageFetches.delete(imageId);
+      try {
+        ctrl.abort();
+      } catch {
+        // Ignore abort errors
+      }
+    }
+    const bmp = this._ownedBitmaps.get(imageId);
+    if (bmp) {
+      this._ownedBitmaps.delete(imageId);
+      try {
+        if (typeof bmp.close === "function") {
+          bmp.close();
+        }
+      } catch {
+        // Ignore close errors
+      }
+    }
+    return token;
+  }
+
+  async _loadUriImage(uri, signal) {
+    if (signal?.aborted) return null;
+
+    if (this.fetchImpl) {
+      const fetchOpts = signal ? { signal } : {};
+      const resp = await this.fetchImpl(uri, fetchOpts);
+      if (!resp || !resp.ok) {
+        throw new Error(`Failed to fetch image '${uri}': HTTP ${resp?.status ?? 0}`);
+      }
+      if (signal?.aborted) return null;
+      if (typeof resp.blob === "function" && typeof globalThis.createImageBitmap === "function") {
+        const blob = await resp.blob();
+        if (signal?.aborted) return null;
+        try {
+          return await globalThis.createImageBitmap(blob);
+        } catch {
+          // Fall through to HTMLImageElement fallback (e.g., SVG URIs)
+        }
+      }
+    }
+
+    const ImageCtor = typeof globalThis.Image === "function" ? globalThis.Image : null;
+    const img = ImageCtor
+      ? new ImageCtor()
+      : this.container?.ownerDocument?.createElement?.("img") ?? null;
+    if (!img) return null;
+
+    return await new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        resolve(null);
+        return;
+      }
+      const cleanup = () => {
+        img.onload = null;
+        img.onerror = null;
+        if (signal && typeof signal.removeEventListener === "function") {
+          signal.removeEventListener("abort", onAbort);
+        }
+      };
+      const onAbort = () => {
+        cleanup();
+        resolve(null);
+      };
+      if (signal && typeof signal.addEventListener === "function") {
+        signal.addEventListener("abort", onAbort, { once: true });
+      }
+      img.onload = () => {
+        cleanup();
+        if (signal?.aborted) {
+          resolve(null);
+          return;
+        }
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          resolve(img);
+        } else {
+          reject(new Error(`Decoded image '${uri}' has zero dimensions`));
+        }
+      };
+      img.onerror = () => {
+        cleanup();
+        reject(new Error(`Failed to decode image '${uri}'`));
+      };
+      img.src = uri;
+    });
+  }
+
+  _runRegisterImageUri(cmd, gen) {
+    const imageId = cmd.image;
+    const token = this._invalidateImage(imageId);
+    this.renderer?.removeImage?.(imageId);
+
+    const ctrl = typeof AbortController === "function" ? new AbortController() : null;
+    if (ctrl) this._imageFetches.set(imageId, ctrl);
+
+    const loader = typeof this.loadImageImpl === "function"
+      ? () => this.loadImageImpl(cmd.uri, { imageId, signal: ctrl?.signal })
+      : () => this._loadUriImage(cmd.uri, ctrl?.signal);
+
+    Promise.resolve()
+      .then(() => {
+        if (
+          this.destroyed ||
+          this.poisoned ||
+          this.generation !== gen ||
+          this._imageTokens.get(imageId) !== token ||
+          ctrl?.signal?.aborted
+        ) {
+          return null;
+        }
+        return loader();
+      })
+      .then((drawable) => {
+        if (ctrl && this._imageFetches.get(imageId) === ctrl) {
+          this._imageFetches.delete(imageId);
+        }
+        const isCurrent =
+          !this.destroyed &&
+          !this.poisoned &&
+          this.generation === gen &&
+          this._imageTokens.get(imageId) === token;
+        if (!isCurrent || !drawable) {
+          if (drawable && typeof drawable.close === "function") {
+            try {
+              drawable.close();
+            } catch {
+              // Ignore close errors
+            }
+          }
+          return;
+        }
+        if (typeof drawable.close === "function") {
+          this._ownedBitmaps.set(imageId, drawable);
+        }
+        this.renderer?.setImageDrawable?.(imageId, drawable);
+        this.scheduleFrame();
+      })
+      .catch(() => {
+        if (ctrl && this._imageFetches.get(imageId) === ctrl) {
+          this._imageFetches.delete(imageId);
+        }
+      });
   }
 
   _runTimer(cmd, gen) {
@@ -567,6 +754,9 @@ export class HemoUiHost {
     if (!this.surfaceCanvas || !this.container) return;
     if (this.renderer && this.renderer.backendName === "canvas2d") return;
     const oldRenderer = this.renderer;
+    const cachedImages = typeof oldRenderer?.exportImages === "function"
+      ? oldRenderer.exportImages()
+      : null;
     const doc = this.container.ownerDocument;
     const newCanvas = doc.createElement("canvas");
     newCanvas.style.position = "absolute";
@@ -583,6 +773,9 @@ export class HemoUiHost {
     oldRenderer?.destroy();
     this.surfaceCanvas = newCanvas;
     this.renderer = new Canvas2DRenderer(newCanvas, this.options);
+    if (cachedImages && typeof this.renderer.importImages === "function") {
+      this.renderer.importImages(cachedImages);
+    }
     this.renderer.resize(this.width, this.height, this.dpr);
     if (this.lastFrame) {
       this.renderer.render(this.lastFrame);

@@ -1,0 +1,221 @@
+namespace hemoui_core
+
+/// Built-in pure-Blood UI vector icon catalog (24x24 viewBox, zero heap allocation).
+@derive(Copy, Eq, Ord, Hash)
+pub enum IconKind {
+    Sun
+    Moon
+    Search
+    Close
+    Check
+    Chevron
+    ChevronDown
+    ChevronLeft
+    ChevronUp
+    Info
+    Alert
+    Refresh
+}
+
+pub fn IconKind.to_u8(kind: IconKind) -> u8 {
+    match kind {
+        .Sun => 0u8,
+        .Moon => 1u8,
+        .Search => 2u8,
+        .Close => 3u8,
+        .Check => 4u8,
+        .Chevron => 5u8,
+        .ChevronDown => 6u8,
+        .ChevronLeft => 7u8,
+        .ChevronUp => 8u8,
+        .Info => 9u8,
+        .Alert => 10u8,
+        .Refresh => 11u8,
+    }
+}
+
+pub fn IconKind.from_u8(tag: u8) -> IconKind {
+    if tag == 0u8 { return .Sun }
+    if tag == 1u8 { return .Moon }
+    if tag == 2u8 { return .Search }
+    if tag == 3u8 { return .Close }
+    if tag == 4u8 { return .Check }
+    if tag == 5u8 { return .Chevron }
+    if tag == 6u8 { return .ChevronDown }
+    if tag == 7u8 { return .ChevronLeft }
+    if tag == 8u8 { return .ChevronUp }
+    if tag == 9u8 { return .Info }
+    if tag == 10u8 { return .Alert }
+    if tag == 11u8 { return .Refresh }
+    .Info
+}
+
+pub fn IconKind.default_label(kind: IconKind) -> str {
+    match kind {
+        .Sun => "Sun",
+        .Moon => "Moon",
+        .Search => "Search",
+        .Close => "Close",
+        .Check => "Check",
+        .Chevron => "Chevron",
+        .ChevronDown => "Chevron down",
+        .ChevronLeft => "Chevron left",
+        .ChevronUp => "Chevron up",
+        .Info => "Info",
+        .Alert => "Alert",
+        .Refresh => "Refresh",
+    }
+}
+
+priv fn push_line_seg(mut cmds: Vec<PathCmd>, x1: f32, y1: f32, x2: f32, y2: f32) {
+    cmds.push(PathCmd.MoveTo { x: x1, y: y1 })
+    cmds.push(PathCmd.LineTo { x: x2, y: y2 })
+}
+
+/// Emits pre-baked vector path commands on a 24x24 viewBox directly into `list.path_cmds`
+/// and pushes a `RenderOp.DrawPath` into `list.ops` with zero heap allocation when capacity suffices.
+pub fn emit_builtin_icon_path(kind: IconKind, rect: Rect, color: Color, mut list: RenderList) {
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+        return
+    }
+    if rect.w <= 0.0 || rect.h <= 0.0 || color.a == 0u8 {
+        return
+    }
+    // Every built-in icon uses at most 18 PathCmds.
+    if list.path_cmds.len() + 24u64 > MAX_PATH_CMDS_TOTAL.to_u64() {
+        return
+    }
+
+    let cmd_start = list.path_cmds.len().to_u32()
+    let tau: f32 = 6.2831853
+
+    match kind {
+        .Sun => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 16.0, y: 12.0 })
+            list.path_cmds.push(PathCmd.Arc {
+                cx: 12.0,
+                cy: 12.0,
+                r: 4.0,
+                start_angle: 0.0,
+                end_angle: tau,
+                ccw: false,
+            })
+            push_line_seg(mut list.path_cmds, 12.0, 2.5, 12.0, 4.5)
+            push_line_seg(mut list.path_cmds, 12.0, 19.5, 12.0, 21.5)
+            push_line_seg(mut list.path_cmds, 2.5, 12.0, 4.5, 12.0)
+            push_line_seg(mut list.path_cmds, 19.5, 12.0, 21.5, 12.0)
+            push_line_seg(mut list.path_cmds, 5.28, 5.28, 6.7, 6.7)
+            push_line_seg(mut list.path_cmds, 18.72, 5.28, 17.3, 6.7)
+            push_line_seg(mut list.path_cmds, 5.28, 18.72, 6.7, 17.3)
+            push_line_seg(mut list.path_cmds, 18.72, 18.72, 17.3, 17.3)
+        },
+        .Moon => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 13.0, y: 3.5 })
+            list.path_cmds.push(PathCmd.CubicTo {
+                c1x: -1.5,
+                c1y: 4.0,
+                c2x: 2.0,
+                c2y: 29.5,
+                x: 20.5,
+                y: 13.5,
+            })
+            list.path_cmds.push(PathCmd.CubicTo {
+                c1x: 12.5,
+                c1y: 15.5,
+                c2x: 9.0,
+                c2y: 11.0,
+                x: 13.0,
+                y: 3.5,
+            })
+            list.path_cmds.push(PathCmd.Close)
+        },
+        .Search => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 17.5, y: 11.0 })
+            list.path_cmds.push(PathCmd.Arc {
+                cx: 11.0,
+                cy: 11.0,
+                r: 6.5,
+                start_angle: 0.0,
+                end_angle: tau,
+                ccw: false,
+            })
+            push_line_seg(mut list.path_cmds, 15.6, 15.6, 20.5, 20.5)
+        },
+        .Close => {
+            push_line_seg(mut list.path_cmds, 6.0, 6.0, 18.0, 18.0)
+            push_line_seg(mut list.path_cmds, 18.0, 6.0, 6.0, 18.0)
+        },
+        .Check => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 4.5, y: 12.5 })
+            list.path_cmds.push(PathCmd.LineTo { x: 9.5, y: 17.5 })
+            list.path_cmds.push(PathCmd.LineTo { x: 19.5, y: 7.0 })
+        },
+        .Chevron => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 9.0, y: 6.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 15.0, y: 12.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 9.0, y: 18.0 })
+        },
+        .ChevronDown => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 6.0, y: 9.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 12.0, y: 15.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 18.0, y: 9.0 })
+        },
+        .ChevronLeft => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 15.0, y: 6.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 9.0, y: 12.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 15.0, y: 18.0 })
+        },
+        .ChevronUp => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 6.0, y: 15.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 12.0, y: 9.0 })
+            list.path_cmds.push(PathCmd.LineTo { x: 18.0, y: 15.0 })
+        },
+        .Info => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 21.0, y: 12.0 })
+            list.path_cmds.push(PathCmd.Arc {
+                cx: 12.0,
+                cy: 12.0,
+                r: 9.0,
+                start_angle: 0.0,
+                end_angle: tau,
+                ccw: false,
+            })
+            push_line_seg(mut list.path_cmds, 12.0, 11.0, 12.0, 16.0)
+            push_line_seg(mut list.path_cmds, 12.0, 8.0, 12.0, 8.05)
+        },
+        .Alert => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 12.0, y: 3.5 })
+            list.path_cmds.push(PathCmd.LineTo { x: 21.0, y: 19.5 })
+            list.path_cmds.push(PathCmd.LineTo { x: 3.0, y: 19.5 })
+            list.path_cmds.push(PathCmd.Close)
+            push_line_seg(mut list.path_cmds, 12.0, 9.5, 12.0, 14.0)
+            push_line_seg(mut list.path_cmds, 12.0, 17.0, 12.0, 17.05)
+        },
+        .Refresh => {
+            list.path_cmds.push(PathCmd.MoveTo { x: 18.495, y: 15.75 })
+            list.path_cmds.push(PathCmd.Arc {
+                cx: 12.0,
+                cy: 12.0,
+                r: 7.5,
+                start_angle: 0.5235988,
+                end_angle: 5.497787,
+                ccw: false,
+            })
+            list.path_cmds.push(PathCmd.LineTo { x: 13.8, y: 6.7 })
+            push_line_seg(mut list.path_cmds, 17.303, 6.697, 17.303, 3.2)
+        },
+    }
+
+    let cmd_len = (list.path_cmds.len() - cmd_start.to_u64()).to_u32()
+    list.ops.push(RenderOp.DrawPath {
+        rect: rect,
+        view_w: 24.0,
+        view_h: 24.0,
+        cmd_start: cmd_start,
+        cmd_len: cmd_len,
+        fill_color: Color.transparent(),
+        stroke_color: color,
+        stroke_width: 2.0,
+        fill_even_odd: false,
+    })
+}

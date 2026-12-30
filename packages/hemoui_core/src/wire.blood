@@ -73,6 +73,23 @@ pub enum HostCmd {
     HttpRequest { req_id: u64, method: str, url: str }
     SetTimer { timer_id: u64, delay_ms: u64 }
     RequestRedraw { window: WindowId }
+    RegisterImageUri { image: ImageId, uri: str }
+    RegisterImageRgba { image: ImageId, width: u32, height: u32, pixels: Vec<u8> }
+    ReleaseImage { image: ImageId }
+}
+
+pub const MAX_PATH_CMDS_PER_OP: u32 = 4096u32
+pub const MAX_PATH_CMDS_TOTAL: u32 = 65536u32
+
+/// Vector path command in `DrawPath` `viewBox` space (`[0..view_w, 0..view_h]`).
+@derive(Copy, Eq)
+pub enum PathCmd {
+    MoveTo { x: f32, y: f32 }
+    LineTo { x: f32, y: f32 }
+    QuadTo { cx: f32, cy: f32, x: f32, y: f32 }
+    CubicTo { c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32 }
+    Arc { cx: f32, cy: f32, r: f32, start_angle: f32, end_angle: f32, ccw: bool }
+    Close
 }
 
 /// Flat zero-allocation drawing primitive emitted into `RenderList.ops`.
@@ -92,6 +109,23 @@ pub enum RenderOp {
         font_weight: u16,
         mono: bool,
     }
+    DrawPath {
+        rect: Rect,
+        view_w: f32,
+        view_h: f32,
+        cmd_start: u32,
+        cmd_len: u32,
+        fill_color: Color,
+        stroke_color: Color,
+        stroke_width: f32,
+        fill_even_odd: bool,
+    }
+    DrawImage {
+        rect: Rect,
+        image: ImageId,
+        radius: f32,
+        opacity: f32,
+    }
 }
 
 /// Flat per-window render output reused across frames via `.clear()` (zero steady-state allocs).
@@ -99,6 +133,7 @@ pub struct RenderList {
     pub window: WindowId
     pub ops: Vec<RenderOp>
     pub strings: Vec<str>
+    pub path_cmds: Vec<PathCmd>
 }
 
 pub fn RenderList.with_capacity(op_cap: u64, str_cap: u64) -> RenderList {
@@ -106,6 +141,7 @@ pub fn RenderList.with_capacity(op_cap: u64, str_cap: u64) -> RenderList {
         window: WindowId.primary(),
         ops: Vec.with_capacity<RenderOp>(op_cap),
         strings: Vec.with_capacity<str>(str_cap),
+        path_cmds: Vec.with_capacity<PathCmd>(op_cap * 4),
     }
 }
 
@@ -119,6 +155,79 @@ pub fn RenderList.clear_for(mut list: RenderList, window: WindowId) {
     list.window = window
     list.ops.clear()
     list.strings.clear()
+    list.path_cmds.clear()
+}
+
+priv fn path_cmd_is_valid(cmd: PathCmd) -> bool {
+    match cmd {
+        .MoveTo { x, y } => x.is_finite() && y.is_finite(),
+        .LineTo { x, y } => x.is_finite() && y.is_finite(),
+        .QuadTo { cx, cy, x, y } => cx.is_finite() && cy.is_finite() && x.is_finite() && y.is_finite(),
+        .CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+            c1x.is_finite()
+                && c1y.is_finite()
+                && c2x.is_finite()
+                && c2y.is_finite()
+                && x.is_finite()
+                && y.is_finite()
+        },
+        .Arc { cx, cy, r, start_angle, end_angle, .. } => {
+            cx.is_finite()
+                && cy.is_finite()
+                && r.is_finite()
+                && r >= 0.0
+                && start_angle.is_finite()
+                && end_angle.is_finite()
+        },
+        .Close => true,
+    }
+}
+
+/// Validates and appends a `DrawPath` primitive and its `PathCmd` slice into `list`.
+pub fn RenderList.push_path(
+    mut list: RenderList,
+    rect: Rect,
+    view_w: f32,
+    view_h: f32,
+    cmds: [PathCmd],
+    fill_color: Color,
+    stroke_color: Color,
+    stroke_width: f32,
+    fill_even_odd: bool,
+) {
+    if cmds.is_empty() { return }
+    if cmds.len() > MAX_PATH_CMDS_PER_OP.to_u64() { return }
+    if list.path_cmds.len() + cmds.len() > MAX_PATH_CMDS_TOTAL.to_u64() { return }
+    if !rect.x.is_finite() || !rect.y.is_finite() || !rect.w.is_finite() || !rect.h.is_finite() {
+        return
+    }
+    if rect.w < 0.0 || rect.h < 0.0 { return }
+    if !view_w.is_finite() || view_w <= 0.0 || !view_h.is_finite() || view_h <= 0.0 {
+        return
+    }
+    if !stroke_width.is_finite() || stroke_width < 0.0 {
+        return
+    }
+    for i in 0..cmds.len() {
+        if !path_cmd_is_valid(cmds[i]) {
+            return
+        }
+    }
+    let cmd_start = list.path_cmds.len().to_u32()
+    for i in 0..cmds.len() {
+        list.path_cmds.push(cmds[i])
+    }
+    list.ops.push(RenderOp.DrawPath {
+        rect: rect,
+        view_w: view_w,
+        view_h: view_h,
+        cmd_start: cmd_start,
+        cmd_len: cmds.len().to_u32(),
+        fill_color: fill_color,
+        stroke_color: stroke_color,
+        stroke_width: stroke_width,
+        fill_even_odd: fill_even_odd,
+    })
 }
 
 pub const A11Y_ROLE_WINDOW: u8 = 0u8
@@ -128,6 +237,7 @@ pub const A11Y_ROLE_BUTTON: u8 = 3u8
 pub const A11Y_ROLE_TEXT_INPUT: u8 = 4u8
 pub const A11Y_ROLE_SCROLL_AREA: u8 = 5u8
 pub const A11Y_ROLE_DIALOG: u8 = 6u8
+pub const A11Y_ROLE_IMAGE: u8 = 7u8
 
 @derive(Copy, Eq)
 pub struct A11yNode {

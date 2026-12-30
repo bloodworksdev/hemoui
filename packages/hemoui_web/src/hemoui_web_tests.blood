@@ -5,6 +5,7 @@ priv struct SampleApp {
     count: u64
     btn_style: hemoui_core.StyleId
     inp_style: hemoui_core.StyleId
+    badge_img: hemoui_core.ImageId
     last_http_status: u32
     last_http_body: str
     timer_ticks: u64
@@ -33,11 +34,14 @@ priv fn sample_app_new() -> SampleApp {
         mut s.runtime.styles,
         move hemoui_core.StyleRule.plain(hemoui_core.Color.rgb(20u8, 24u8, 32u8), hemoui_core.Color.white()),
     )
+    let pixels = Vec.filled<u8>(16, 255u8)
+    let badge_img = hemoui_core.UiRuntime.register_image_rgba(mut s.runtime, 2u32, 2u32, move pixels)
     SampleApp {
         session: s,
         count: 0u64,
         btn_style: btn_style,
         inp_style: inp_style,
+        badge_img: badge_img,
         last_http_status: 0u32,
         last_http_body: "",
         timer_ticks: 0u64,
@@ -56,6 +60,7 @@ priv fn render_sample_app(mut app: SampleApp) -> u32 needs { hemoui_core.TextEng
     let count_ref = app.count
     let btn_style = app.btn_style
     let inp_style = app.inp_style
+    let badge_img = app.badge_img
     let http_status = app.last_http_status
     let http_body = app.last_http_body.clone()
     let ticks = app.timer_ticks
@@ -119,6 +124,21 @@ priv fn render_sample_app(mut app: SampleApp) -> u32 needs { hemoui_core.TextEng
                 inp_style,
                 hemoui_core.LayoutSpec.fixed(240.0, 32.0),
                 false,
+            )
+            let _ = hemoui_core.UiRuntime.icon(
+                mut rt,
+                7u64,
+                hemoui_core.IconKind.Check,
+                btn_style,
+                hemoui_core.LayoutSpec.fixed(24.0, 24.0),
+            )
+            let _ = hemoui_core.UiRuntime.image(
+                mut rt,
+                8u64,
+                badge_img,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec.fixed(16.0, 16.0),
+                0.9,
             )
         }?
         hemoui_core.UiRuntime.end_frame(mut s.runtime)?
@@ -458,5 +478,372 @@ test "pkg/verify property test: wire event batch roundtrip and adversarial fuzz 
             .Err(_) => true,
         }
         trunc_err
+    }
+}
+
+priv fn build_minimal_frame_packet(ops_bytes: std.bytes.Bytes, cmds_bytes: std.bytes.Bytes, op_count: u32, cmd_count: u32) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(PROTOCOL_MAGIC)
+    out.push_u16_le(PROTOCOL_VERSION)
+    out.push_u16_le(0u16)
+    out.push_u64_le(1u64)
+    out.push_u64_le(1u64)
+    out.push_u32_le(1u32)
+    out.push_u32_le(hemoui_core.NODE_NONE_INDEX)
+    out.push_u32_le(0u32)
+    out.push_u32_le(800.0f32.to_bits())
+    out.push_u32_le(600.0f32.to_bits())
+    // Section 1: render strings (0)
+    out.push_u32_le(0u32)
+    // Section 2: render ops
+    out.push_u32_le(op_count)
+    out.push_bytes(ops_bytes.view_of())
+    // Section 3: a11y strings (0)
+    out.push_u32_le(0u32)
+    // Section 4: a11y deltas (0)
+    out.push_u32_le(0u32)
+    // Section 5: host cmds
+    out.push_u32_le(cmd_count)
+    out.push_bytes(cmds_bytes.view_of())
+    out
+}
+
+priv fn push_test_rect(mut out: std.bytes.Bytes, x: f32, y: f32, w: f32, h: f32) {
+    out.push_u32_le(x.to_bits())
+    out.push_u32_le(y.to_bits())
+    out.push_u32_le(w.to_bits())
+    out.push_u32_le(h.to_bits())
+}
+
+test "FramePacket binary wire roundtrip covers DrawPath (all 6 PathCmds), DrawImage, and image HostCmds" {
+    provide { hemoui_core.TextEngine.Fixed } {
+        let rt = hemoui_core.UiRuntime.with_capacity(32)
+        let uri_id = hemoui_core.UiRuntime.register_image_uri(
+            mut rt,
+            "https://example.invalid/logo.svg",
+            hemoui_core.Size { w: 48.0, h: 48.0 },
+        )
+        let rgba: Vec<u8> = [10u8, 20u8, 30u8, 255u8, 40u8, 50u8, 60u8, 200u8, 70u8, 80u8, 90u8, 128u8, 1u8, 2u8, 3u8, 255u8]
+        let rgba_id = hemoui_core.UiRuntime.register_image_rgba(mut rt, 2u32, 2u32, move rgba)
+        let rel_id = hemoui_core.UiRuntime.register_image_uri(
+            mut rt,
+            "https://example.invalid/temp.png",
+            hemoui_core.Size { w: 16.0, h: 16.0 },
+        )
+        hemoui_core.UiRuntime.release_image(mut rt, rel_id)
+
+        let _ = hemoui_core.UiRuntime.begin_frame(mut rt, hemoui_core.WindowId.primary(), hemoui_core.Size { w: 320.0, h: 240.0 })
+        let _ = hemoui_core.UiRuntime.image_labeled(
+            mut rt,
+            100u64,
+            rgba_id,
+            "Avatar",
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec.fixed(32.0, 32.0),
+            0.75,
+        )
+        hemoui_core.UiRuntime.end_frame(mut rt)?
+
+        let rlist = std.mem.take(mut rt.render_list)
+        let all_cmds = [
+            hemoui_core.PathCmd.MoveTo { x: 1.0, y: 2.0 },
+            hemoui_core.PathCmd.LineTo { x: 10.0, y: 2.0 },
+            hemoui_core.PathCmd.QuadTo { cx: 14.0, cy: 2.0, x: 14.0, y: 6.0 },
+            hemoui_core.PathCmd.CubicTo { c1x: 14.0, c1y: 10.0, c2x: 10.0, c2y: 14.0, x: 6.0, y: 14.0 },
+            hemoui_core.PathCmd.Arc { cx: 12.0, cy: 12.0, r: 4.5, start_angle: 0.0, end_angle: 3.14, ccw: true },
+            hemoui_core.PathCmd.Close,
+        ]
+        hemoui_core.RenderList.push_path(
+            mut rlist,
+            hemoui_core.Rect { x: 4.0, y: 8.0, w: 24.0, h: 24.0 },
+            24.0,
+            24.0,
+            all_cmds,
+            hemoui_core.Color.rgb(200u8, 100u8, 50u8),
+            hemoui_core.Color.rgb(10u8, 20u8, 30u8),
+            2.25,
+            true,
+        )
+        rt.render_list = rlist
+
+        let buf = std.bytes.Bytes.with_capacity(4096)
+        encode_frame_packet(rt, hemoui_core.Size { w: 320.0, h: 240.0 }, FrameEncodeOptions.incremental(), mut buf)
+        let decoded = decode_frame_packet(buf.view_of())?
+
+        let saw_path = false
+        let saw_img = false
+        for i in 0..decoded.render_ops.len() {
+            if decoded.render_ops[i] is .DrawPath { rect, view_w, view_h, cmd_start, cmd_len, stroke_width, fill_even_odd, .. } {
+                saw_path = true
+                assert rect.x == 4.0 && rect.w == 24.0
+                assert view_w == 24.0 && view_h == 24.0
+                assert stroke_width == 2.25
+                assert fill_even_odd == true
+                assert cmd_len == 6u32
+                let base = cmd_start.to_u64()
+                assert decoded.render_path_cmds[base + 0] == hemoui_core.PathCmd.MoveTo { x: 1.0, y: 2.0 }
+                assert decoded.render_path_cmds[base + 1] == hemoui_core.PathCmd.LineTo { x: 10.0, y: 2.0 }
+                assert decoded.render_path_cmds[base + 2] == hemoui_core.PathCmd.QuadTo { cx: 14.0, cy: 2.0, x: 14.0, y: 6.0 }
+                assert decoded.render_path_cmds[base + 3] == hemoui_core.PathCmd.CubicTo { c1x: 14.0, c1y: 10.0, c2x: 10.0, c2y: 14.0, x: 6.0, y: 14.0 }
+                assert decoded.render_path_cmds[base + 4] == hemoui_core.PathCmd.Arc { cx: 12.0, cy: 12.0, r: 4.5, start_angle: 0.0, end_angle: 3.14, ccw: true }
+                assert decoded.render_path_cmds[base + 5] == hemoui_core.PathCmd.Close
+            } else if decoded.render_ops[i] is .DrawImage { image, opacity, .. } {
+                saw_img = true
+                assert image == rgba_id
+                assert opacity == 0.75
+            }
+        }
+        assert saw_path && saw_img
+
+        let saw_uri = false
+        let saw_rgba = false
+        let saw_rel = false
+        for i in 0..decoded.cmds.len() {
+            if decoded.cmds[i] is .RegisterImageUri { image, uri } {
+                if image == uri_id && uri == "https://example.invalid/logo.svg" {
+                    saw_uri = true
+                }
+            } else if decoded.cmds[i] is .RegisterImageRgba { image, width, height, pixels } {
+                assert image == rgba_id
+                assert width == 2u32 && height == 2u32
+                assert pixels.len() == 16 && pixels[0] == 10u8 && pixels[15] == 255u8
+                saw_rgba = true
+            } else if decoded.cmds[i] is .ReleaseImage { image } {
+                assert image == rel_id
+                saw_rel = true
+            }
+        }
+        assert saw_uri && saw_rgba && saw_rel
+    }
+}
+
+test "FramePacket decoder rejects invalid, non-finite, out-of-range, oversized, and truncated DrawPath/DrawImage/RegisterImageRgba payloads" {
+    let empty = std.bytes.Bytes.new()
+
+    // 1. DrawPath non-finite view_w
+    let ops1 = std.bytes.Bytes.new()
+    ops1.push_byte(OP_DRAW_PATH)
+    push_test_rect(mut ops1, 0.0, 0.0, 24.0, 24.0)
+    ops1.push_u32_le(std.f32.NAN.to_bits())
+    ops1.push_u32_le(24.0f32.to_bits())
+    ops1.push_u32_le(0u32)
+    ops1.push_u32_le(0u32)
+    ops1.push_u32_le(1.0f32.to_bits())
+    ops1.push_byte(0u8)
+    ops1.push_u32_le(0u32)
+    let p1 = build_minimal_frame_packet(ops1, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p1.view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 2. DrawPath view_w <= 0
+    let ops2 = std.bytes.Bytes.new()
+    ops2.push_byte(OP_DRAW_PATH)
+    push_test_rect(mut ops2, 0.0, 0.0, 24.0, 24.0)
+    ops2.push_u32_le(0.0f32.to_bits())
+    ops2.push_u32_le(24.0f32.to_bits())
+    ops2.push_u32_le(0u32)
+    ops2.push_u32_le(0u32)
+    ops2.push_u32_le(1.0f32.to_bits())
+    ops2.push_byte(0u8)
+    ops2.push_u32_le(0u32)
+    let p2 = build_minimal_frame_packet(ops2, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p2.view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 3. DrawPath Arc.r < 0 and Arc.r == NaN
+    let ops3 = std.bytes.Bytes.new()
+    ops3.push_byte(OP_DRAW_PATH)
+    push_test_rect(mut ops3, 0.0, 0.0, 24.0, 24.0)
+    ops3.push_u32_le(24.0f32.to_bits())
+    ops3.push_u32_le(24.0f32.to_bits())
+    ops3.push_u32_le(0u32)
+    ops3.push_u32_le(0u32)
+    ops3.push_u32_le(1.0f32.to_bits())
+    ops3.push_byte(0u8)
+    ops3.push_u32_le(1u32)
+    ops3.push_byte(PATH_ARC)
+    ops3.push_u32_le(12.0f32.to_bits())
+    ops3.push_u32_le(12.0f32.to_bits())
+    ops3.push_u32_le((-1.0f32).to_bits())
+    ops3.push_u32_le(0.0f32.to_bits())
+    ops3.push_u32_le(3.14f32.to_bits())
+    ops3.push_byte(0u8)
+    let p3 = build_minimal_frame_packet(ops3, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p3.view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 4. DrawPath cmd_count > MAX_PATH_CMDS_PER_OP
+    let ops4 = std.bytes.Bytes.new()
+    ops4.push_byte(OP_DRAW_PATH)
+    push_test_rect(mut ops4, 0.0, 0.0, 24.0, 24.0)
+    ops4.push_u32_le(24.0f32.to_bits())
+    ops4.push_u32_le(24.0f32.to_bits())
+    ops4.push_u32_le(0u32)
+    ops4.push_u32_le(0u32)
+    ops4.push_u32_le(1.0f32.to_bits())
+    ops4.push_byte(0u8)
+    ops4.push_u32_le(MAX_PATH_CMDS_PER_OP + 1u32)
+    let p4 = build_minimal_frame_packet(ops4, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p4.view_of())) is .Err(WireError.LimitExceeded)
+
+    // 5. DrawPath invalid PathCmd tag
+    let ops5 = std.bytes.Bytes.new()
+    ops5.push_byte(OP_DRAW_PATH)
+    push_test_rect(mut ops5, 0.0, 0.0, 24.0, 24.0)
+    ops5.push_u32_le(24.0f32.to_bits())
+    ops5.push_u32_le(24.0f32.to_bits())
+    ops5.push_u32_le(0u32)
+    ops5.push_u32_le(0u32)
+    ops5.push_u32_le(1.0f32.to_bits())
+    ops5.push_byte(0u8)
+    ops5.push_u32_le(1u32)
+    ops5.push_byte(99u8)
+    let p5 = build_minimal_frame_packet(ops5, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p5.view_of())) is .Err(WireError.InvalidTag)
+
+    // 6. DrawImage opacity > 1.0 and opacity == NaN
+    let ops6 = std.bytes.Bytes.new()
+    ops6.push_byte(OP_DRAW_IMAGE)
+    push_test_rect(mut ops6, 0.0, 0.0, 32.0, 32.0)
+    ops6.push_u32_le(0u32)
+    ops6.push_u32_le(4.0f32.to_bits())
+    ops6.push_u32_le(1.5f32.to_bits())
+    let p6 = build_minimal_frame_packet(ops6, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p6.view_of())) is .Err(WireError.NonFiniteFloat)
+
+    let ops6b = std.bytes.Bytes.new()
+    ops6b.push_byte(OP_DRAW_IMAGE)
+    push_test_rect(mut ops6b, 0.0, 0.0, 32.0, 32.0)
+    ops6b.push_u32_le(0u32)
+    ops6b.push_u32_le(4.0f32.to_bits())
+    ops6b.push_u32_le(std.f32.NAN.to_bits())
+    let p6b = build_minimal_frame_packet(ops6b, empty, 1u32, 0u32)
+    assert (try decode_frame_packet(p6b.view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 7. Truncated DrawPath and DrawImage
+    let trunc_path = std.bytes.Bytes.new()
+    trunc_path.push_u32_le(PROTOCOL_MAGIC)
+    trunc_path.push_u16_le(PROTOCOL_VERSION)
+    trunc_path.push_u16_le(0u16)
+    trunc_path.push_u64_le(1u64)
+    trunc_path.push_u64_le(1u64)
+    trunc_path.push_u32_le(1u32)
+    trunc_path.push_u32_le(hemoui_core.NODE_NONE_INDEX)
+    trunc_path.push_u32_le(0u32)
+    trunc_path.push_u32_le(800.0f32.to_bits())
+    trunc_path.push_u32_le(600.0f32.to_bits())
+    trunc_path.push_u32_le(0u32)
+    trunc_path.push_u32_le(1u32)
+    trunc_path.push_byte(OP_DRAW_PATH)
+    push_test_rect(mut trunc_path, 0.0, 0.0, 24.0, 24.0)
+    assert (try decode_frame_packet(trunc_path.view_of())) is .Err(WireError.Truncated)
+
+    let trunc_img = std.bytes.Bytes.new()
+    trunc_img.push_u32_le(PROTOCOL_MAGIC)
+    trunc_img.push_u16_le(PROTOCOL_VERSION)
+    trunc_img.push_u16_le(0u16)
+    trunc_img.push_u64_le(1u64)
+    trunc_img.push_u64_le(1u64)
+    trunc_img.push_u32_le(1u32)
+    trunc_img.push_u32_le(hemoui_core.NODE_NONE_INDEX)
+    trunc_img.push_u32_le(0u32)
+    trunc_img.push_u32_le(800.0f32.to_bits())
+    trunc_img.push_u32_le(600.0f32.to_bits())
+    trunc_img.push_u32_le(0u32)
+    trunc_img.push_u32_le(1u32)
+    trunc_img.push_byte(OP_DRAW_IMAGE)
+    push_test_rect(mut trunc_img, 0.0, 0.0, 10.0, 10.0)
+    assert (try decode_frame_packet(trunc_img.view_of())) is .Err(WireError.Truncated)
+
+    // 8. RegisterImageRgba width == 0
+    let cmds8 = std.bytes.Bytes.new()
+    cmds8.push_byte(CMD_REGISTER_IMAGE_RGBA)
+    cmds8.push_u32_le(0u32)
+    cmds8.push_u32_le(0u32)
+    cmds8.push_u32_le(2u32)
+    cmds8.push_u32_le(0u32)
+    let p8 = build_minimal_frame_packet(empty, cmds8, 0u32, 1u32)
+    assert (try decode_frame_packet(p8.view_of())) is .Err(WireError.NonFiniteFloat)
+
+    // 9. RegisterImageRgba u32 multiplication overflow / oversized dims & pixel_len mismatch
+    let cmds9 = std.bytes.Bytes.new()
+    cmds9.push_byte(CMD_REGISTER_IMAGE_RGBA)
+    cmds9.push_u32_le(0u32)
+    cmds9.push_u32_le(65536u32)
+    cmds9.push_u32_le(65536u32)
+    cmds9.push_u32_le(0u32)
+    let p9 = build_minimal_frame_packet(empty, cmds9, 0u32, 1u32)
+    assert (try decode_frame_packet(p9.view_of())) is .Err(WireError.LimitExceeded)
+
+    let cmds9b = std.bytes.Bytes.new()
+    cmds9b.push_byte(CMD_REGISTER_IMAGE_RGBA)
+    cmds9b.push_u32_le(0u32)
+    cmds9b.push_u32_le(2u32)
+    cmds9b.push_u32_le(2u32)
+    cmds9b.push_u32_le(12u32)
+    let p9b = build_minimal_frame_packet(empty, cmds9b, 0u32, 1u32)
+    assert (try decode_frame_packet(p9b.view_of())) is .Err(WireError.LimitExceeded)
+
+    // 10. RegisterImageRgba pixel_len > MAX_IMAGE_BYTES
+    let cmds10 = std.bytes.Bytes.new()
+    cmds10.push_byte(CMD_REGISTER_IMAGE_RGBA)
+    cmds10.push_u32_le(0u32)
+    cmds10.push_u32_le(2048u32)
+    cmds10.push_u32_le(2048u32)
+    cmds10.push_u32_le(MAX_IMAGE_BYTES + 4u32)
+    let p10 = build_minimal_frame_packet(empty, cmds10, 0u32, 1u32)
+    assert (try decode_frame_packet(p10.view_of())) is .Err(WireError.LimitExceeded)
+}
+
+test "encode_frame_packet sanitizes non-finite floats and overflowing PathCmd ranges without trapping" {
+    let rt = hemoui_core.UiRuntime.with_capacity(8)
+    let rlist = std.mem.take(mut rt.render_list)
+    rlist.path_cmds.push(hemoui_core.PathCmd.MoveTo { x: 1.0, y: 2.0 })
+    rlist.path_cmds.push(hemoui_core.PathCmd.MoveTo { x: std.f32.NAN, y: 2.0 })
+    rlist.path_cmds.push(hemoui_core.PathCmd.Arc {
+        cx: 4.0,
+        cy: 4.0,
+        r: -2.0,
+        start_angle: 0.0,
+        end_angle: 1.0,
+        ccw: false,
+    })
+    rlist.path_cmds.push(hemoui_core.PathCmd.Close)
+    // Manually crafted DrawPath with NaN fields and u32::MAX cmd_len (would overflow u32 addition)
+    rlist.ops.push(hemoui_core.RenderOp.DrawPath {
+        rect: hemoui_core.Rect { x: std.f32.NAN, y: 0.0, w: 16.0, h: 16.0 },
+        view_w: std.f32.NAN,
+        view_h: -4.0,
+        cmd_start: 0u32,
+        cmd_len: 4294967295u32,
+        fill_color: hemoui_core.Color.white(),
+        stroke_color: hemoui_core.Color.black(),
+        stroke_width: std.f32.INFINITY,
+        fill_even_odd: false,
+    })
+    rlist.ops.push(hemoui_core.RenderOp.DrawImage {
+        rect: hemoui_core.Rect { x: 0.0, y: 0.0, w: 16.0, h: 16.0 },
+        image: hemoui_core.ImageId { index: 0u32 },
+        radius: std.f32.NAN,
+        opacity: 2.5,
+    })
+    rt.render_list = rlist
+
+    let out = std.bytes.Bytes.with_capacity(512)
+    encode_frame_packet(
+        rt,
+        hemoui_core.Size { w: std.f32.NAN, h: 600.0 },
+        FrameEncodeOptions.incremental(),
+        mut out,
+    )
+    let decoded = decode_frame_packet(out.view_of())?
+    assert decoded.render_ops.len() == 2
+    if decoded.render_ops[0] is .DrawPath { rect, view_w, view_h, cmd_len, stroke_width, .. } {
+        assert rect.x == 0.0 && view_w == 1.0 && view_h == 1.0 && stroke_width == 0.0
+        assert cmd_len == 2u32
+    } else {
+        assert false
+    }
+    if decoded.render_ops[1] is .DrawImage { radius, opacity, .. } {
+        assert radius == 0.0 && opacity == 1.0
+    } else {
+        assert false
     }
 }

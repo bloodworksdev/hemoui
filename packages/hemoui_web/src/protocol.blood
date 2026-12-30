@@ -8,6 +8,10 @@ pub const PROTOCOL_VERSION: u16 = 1u16
 pub const MAX_EVENTS_PER_BATCH: u32 = 1024u32
 pub const MAX_TEXT_BYTES: u32 = 65536u32
 pub const MAX_HTTP_BODY_BYTES: u32 = 4194304u32
+pub const MAX_PATH_CMDS_PER_OP: u32 = 4096u32
+pub const MAX_PATH_CMDS_TOTAL: u32 = 65536u32
+pub const MAX_IMAGE_DIM: u32 = 4096u32
+pub const MAX_IMAGE_BYTES: u32 = 4194304u32
 
 /// EventBatch header flags.
 pub const BATCH_FLAG_RESYNC_A11Y: u16 = 1u16
@@ -58,6 +62,19 @@ pub const OP_STROKE_RECT: u8 = 2u8
 pub const OP_PUSH_CLIP: u8 = 3u8
 pub const OP_POP_CLIP: u8 = 4u8
 pub const OP_DRAW_TEXT: u8 = 5u8
+pub const OP_DRAW_PATH: u8 = 6u8
+pub const OP_DRAW_IMAGE: u8 = 7u8
+
+/// PathCmd wire tags (Wasm -> JS).
+pub const PATH_MOVE_TO: u8 = 0u8
+pub const PATH_LINE_TO: u8 = 1u8
+pub const PATH_QUAD_TO: u8 = 2u8
+pub const PATH_CUBIC_TO: u8 = 3u8
+pub const PATH_ARC: u8 = 4u8
+pub const PATH_CLOSE: u8 = 5u8
+
+/// A11y role wire tags (mirrors `hemoui_core.A11Y_ROLE_*`).
+pub const A11Y_ROLE_IMAGE: u8 = 7u8
 
 /// A11yDelta wire tags (Wasm -> JS).
 pub const A11Y_UPSERT: u8 = 0u8
@@ -71,6 +88,9 @@ pub const CMD_SET_IME_AREA: u8 = 2u8
 pub const CMD_HTTP_REQUEST: u8 = 3u8
 pub const CMD_SET_TIMER: u8 = 4u8
 pub const CMD_REQUEST_REDRAW: u8 = 5u8
+pub const CMD_REGISTER_IMAGE_URI: u8 = 6u8
+pub const CMD_REGISTER_IMAGE_RGBA: u8 = 7u8
+pub const CMD_RELEASE_IMAGE: u8 = 8u8
 
 /// CursorIcon wire tags.
 pub const CURSOR_DEFAULT: u8 = 0u8
@@ -121,9 +141,106 @@ pub struct DecodedFrame {
     pub header: FramePacketHeader
     pub render_strings: Vec<str>
     pub render_ops: Vec<hemoui_core.RenderOp>
+    pub render_path_cmds: Vec<hemoui_core.PathCmd>
     pub a11y_strings: Vec<str>
     pub a11y_deltas: Vec<hemoui_core.A11yDelta>
     pub cmds: Vec<hemoui_core.HostCmd>
+}
+
+priv fn sanitize_f32(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+priv fn sanitize_nonneg(v: f32) -> f32 {
+    if v.is_finite() && v >= 0.0 { v } else { 0.0 }
+}
+
+priv fn sanitize_pos(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() && v > 0.0 { v } else { fallback }
+}
+
+priv fn sanitize_opacity(v: f32) -> f32 {
+    if !v.is_finite() { return 0.0 }
+    if v < 0.0 { return 0.0 }
+    if v > 1.0 { return 1.0 }
+    v
+}
+
+priv fn sanitize_rect(r: hemoui_core.Rect) -> hemoui_core.Rect {
+    hemoui_core.Rect {
+        x: sanitize_f32(r.x, 0.0),
+        y: sanitize_f32(r.y, 0.0),
+        w: sanitize_f32(r.w, 0.0),
+        h: sanitize_f32(r.h, 0.0),
+    }
+}
+
+priv fn path_cmd_valid_for_wire(cmd: hemoui_core.PathCmd) -> bool {
+    match cmd {
+        .MoveTo { x, y } => x.is_finite() && y.is_finite(),
+        .LineTo { x, y } => x.is_finite() && y.is_finite(),
+        .QuadTo { cx, cy, x, y } => cx.is_finite() && cy.is_finite() && x.is_finite() && y.is_finite(),
+        .CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+            c1x.is_finite()
+                && c1y.is_finite()
+                && c2x.is_finite()
+                && c2y.is_finite()
+                && x.is_finite()
+                && y.is_finite()
+        },
+        .Arc { cx, cy, r, start_angle, end_angle, .. } => {
+            cx.is_finite()
+                && cy.is_finite()
+                && r.is_finite()
+                && r >= 0.0
+                && start_angle.is_finite()
+                && end_angle.is_finite()
+        },
+        .Close => true,
+    }
+}
+
+priv fn push_path_cmd(mut out: std.bytes.Bytes, cmd: hemoui_core.PathCmd) {
+    match cmd {
+        .MoveTo { x, y } => {
+            out.push_byte(PATH_MOVE_TO)
+            push_f32_le(mut out, x)
+            push_f32_le(mut out, y)
+        },
+        .LineTo { x, y } => {
+            out.push_byte(PATH_LINE_TO)
+            push_f32_le(mut out, x)
+            push_f32_le(mut out, y)
+        },
+        .QuadTo { cx, cy, x, y } => {
+            out.push_byte(PATH_QUAD_TO)
+            push_f32_le(mut out, cx)
+            push_f32_le(mut out, cy)
+            push_f32_le(mut out, x)
+            push_f32_le(mut out, y)
+        },
+        .CubicTo { c1x, c1y, c2x, c2y, x, y } => {
+            out.push_byte(PATH_CUBIC_TO)
+            push_f32_le(mut out, c1x)
+            push_f32_le(mut out, c1y)
+            push_f32_le(mut out, c2x)
+            push_f32_le(mut out, c2y)
+            push_f32_le(mut out, x)
+            push_f32_le(mut out, y)
+        },
+        .Arc { cx, cy, r, start_angle, end_angle, ccw } => {
+            out.push_byte(PATH_ARC)
+            push_f32_le(mut out, cx)
+            push_f32_le(mut out, cy)
+            push_f32_le(mut out, r)
+            push_f32_le(mut out, start_angle)
+            push_f32_le(mut out, end_angle)
+            out.push_byte(if ccw { 1u8 } else { 0u8 })
+        },
+        .Close => {
+            out.push_byte(PATH_CLOSE)
+        },
+    }
 }
 
 priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
@@ -571,8 +688,8 @@ pub fn encode_frame_packet(
     out.push_u32_le(rt.render_list.window.raw)
     out.push_u32_le(rt.focused.index)
     out.push_u32_le(rt.focused.generation)
-    push_f32_le(mut out, viewport.w)
-    push_f32_le(mut out, viewport.h)
+    push_f32_le(mut out, sanitize_f32(viewport.w, 0.0))
+    push_f32_le(mut out, sanitize_f32(viewport.h, 0.0))
 
     // Section 1: Render string table
     out.push_u32_le(rt.render_list.strings.len().to_u32())
@@ -581,46 +698,101 @@ pub fn encode_frame_packet(
     }
 
     // Section 2: Render ops
+    let emitted_path_cmds: u64 = 0u64
+    let total_path_cmds = rt.render_list.path_cmds.len()
     out.push_u32_le(rt.render_list.ops.len().to_u32())
     for i in 0..rt.render_list.ops.len() {
         match rt.render_list.ops[i] {
             .ShadowRect { rect, color, blur, offset_y, radius } => {
                 out.push_byte(OP_SHADOW_RECT)
-                push_rect(mut out, rect)
+                push_rect(mut out, sanitize_rect(rect))
                 push_color(mut out, color)
-                push_f32_le(mut out, blur)
-                push_f32_le(mut out, offset_y)
-                push_f32_le(mut out, radius)
+                push_f32_le(mut out, sanitize_nonneg(blur))
+                push_f32_le(mut out, sanitize_f32(offset_y, 0.0))
+                push_f32_le(mut out, sanitize_nonneg(radius))
             },
             .FillRect { rect, color, radius } => {
                 out.push_byte(OP_FILL_RECT)
-                push_rect(mut out, rect)
+                push_rect(mut out, sanitize_rect(rect))
                 push_color(mut out, color)
-                push_f32_le(mut out, radius)
+                push_f32_le(mut out, sanitize_nonneg(radius))
             },
             .StrokeRect { rect, color, width, radius } => {
                 out.push_byte(OP_STROKE_RECT)
-                push_rect(mut out, rect)
+                push_rect(mut out, sanitize_rect(rect))
                 push_color(mut out, color)
-                push_f32_le(mut out, width)
-                push_f32_le(mut out, radius)
+                push_f32_le(mut out, sanitize_nonneg(width))
+                push_f32_le(mut out, sanitize_nonneg(radius))
             },
             .PushClip { rect } => {
                 out.push_byte(OP_PUSH_CLIP)
-                push_rect(mut out, rect)
+                push_rect(mut out, sanitize_rect(rect))
             },
             .PopClip => {
                 out.push_byte(OP_POP_CLIP)
             },
             .DrawText { rect, text_index, color, align, font_size, font_weight, mono } => {
                 out.push_byte(OP_DRAW_TEXT)
-                push_rect(mut out, rect)
+                push_rect(mut out, sanitize_rect(rect))
                 out.push_u32_le(text_index)
                 push_color(mut out, color)
                 out.push_byte(align)
-                push_f32_le(mut out, font_size)
+                push_f32_le(mut out, sanitize_pos(font_size, 14.0))
                 out.push_u16_le(font_weight)
                 out.push_byte(if mono { 1u8 } else { 0u8 })
+            },
+            .DrawPath {
+                rect,
+                view_w,
+                view_h,
+                cmd_start,
+                cmd_len,
+                fill_color,
+                stroke_color,
+                stroke_width,
+                fill_even_odd,
+            } => {
+                out.push_byte(OP_DRAW_PATH)
+                push_rect(mut out, sanitize_rect(rect))
+                push_f32_le(mut out, sanitize_pos(view_w, 1.0))
+                push_f32_le(mut out, sanitize_pos(view_h, 1.0))
+                push_color(mut out, fill_color)
+                push_color(mut out, stroke_color)
+                push_f32_le(mut out, sanitize_nonneg(stroke_width))
+                out.push_byte(if fill_even_odd { 1u8 } else { 0u8 })
+
+                let start_u64 = cmd_start.to_u64()
+                let len_u64 = cmd_len.to_u64()
+                let avail = if start_u64 < total_path_cmds { total_path_cmds - start_u64 } else { 0u64 }
+                let capped_avail = if len_u64 > avail { avail } else { len_u64 }
+                let per_op_cap = MAX_PATH_CMDS_PER_OP.to_u64()
+                let capped_op = if capped_avail > per_op_cap { per_op_cap } else { capped_avail }
+                let total_cap = MAX_PATH_CMDS_TOTAL.to_u64()
+                let rem_total = if emitted_path_cmds >= total_cap { 0u64 } else { total_cap - emitted_path_cmds }
+                let scan_len = if capped_op > rem_total { rem_total } else { capped_op }
+                let end_u64 = start_u64 + scan_len
+
+                let valid_count: u64 = 0u64
+                for j in start_u64..end_u64 {
+                    if path_cmd_valid_for_wire(rt.render_list.path_cmds[j]) {
+                        valid_count += 1u64
+                    }
+                }
+                out.push_u32_le(valid_count.to_u32())
+                for j in start_u64..end_u64 {
+                    let cmd = rt.render_list.path_cmds[j]
+                    if path_cmd_valid_for_wire(cmd) {
+                        push_path_cmd(mut out, cmd)
+                    }
+                }
+                emitted_path_cmds += valid_count
+            },
+            .DrawImage { rect, image, radius, opacity } => {
+                out.push_byte(OP_DRAW_IMAGE)
+                push_rect(mut out, sanitize_rect(rect))
+                out.push_u32_le(image.index)
+                push_f32_le(mut out, sanitize_nonneg(radius))
+                push_f32_le(mut out, sanitize_opacity(opacity))
             },
         }
     }
@@ -680,7 +852,7 @@ pub fn encode_frame_packet(
             .SetImeArea { window, rect } => {
                 out.push_byte(CMD_SET_IME_AREA)
                 out.push_u32_le(window.raw)
-                push_rect(mut out, rect)
+                push_rect(mut out, sanitize_rect(rect))
             },
             .HttpRequest { req_id, method, url } => {
                 out.push_byte(CMD_HTTP_REQUEST)
@@ -696,6 +868,23 @@ pub fn encode_frame_packet(
             .RequestRedraw { window } => {
                 out.push_byte(CMD_REQUEST_REDRAW)
                 out.push_u32_le(window.raw)
+            },
+            .RegisterImageUri { image, uri } => {
+                out.push_byte(CMD_REGISTER_IMAGE_URI)
+                out.push_u32_le(image.index)
+                push_len_str(mut out, uri)
+            },
+            .RegisterImageRgba { image, width, height, pixels } => {
+                out.push_byte(CMD_REGISTER_IMAGE_RGBA)
+                out.push_u32_le(image.index)
+                out.push_u32_le(width)
+                out.push_u32_le(height)
+                out.push_u32_le(pixels.len().to_u32())
+                out.push_bytes(pixels.view_of())
+            },
+            .ReleaseImage { image } => {
+                out.push_byte(CMD_RELEASE_IMAGE)
+                out.push_u32_le(image.index)
             },
         }
     }
@@ -738,6 +927,7 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
 
     let op_count = read_u32(mut r)?
     let render_ops = Vec.with_capacity<hemoui_core.RenderOp>(op_count.to_u64())
+    let render_path_cmds = Vec.with_capacity<hemoui_core.PathCmd>(0)
     for _ in 0..op_count.to_u64() {
         let tag = read_u8(mut r)?
         if tag == OP_SHADOW_RECT {
@@ -790,6 +980,111 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
                 font_size: font_size,
                 font_weight: font_weight,
                 mono: mono_byte != 0u8,
+            })
+        } else if tag == OP_DRAW_PATH {
+            let rect = read_rect(mut r)?
+            let view_w = read_f32(mut r)?
+            let view_h = read_f32(mut r)?
+            if view_w <= 0.0 || view_h <= 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            let fill_color = read_color(mut r)?
+            let stroke_color = read_color(mut r)?
+            let stroke_width = read_f32(mut r)?
+            if stroke_width < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            let fill_even_odd = read_u8(mut r)? != 0u8
+            let path_cnt = read_u32(mut r)?
+            if path_cnt > MAX_PATH_CMDS_PER_OP {
+                fail WireError.LimitExceeded
+            }
+            if render_path_cmds.len() + path_cnt.to_u64() > MAX_PATH_CMDS_TOTAL.to_u64() {
+                fail WireError.LimitExceeded
+            }
+            let cmd_start = render_path_cmds.len().to_u32()
+            for _ in 0..path_cnt.to_u64() {
+                let ptag = read_u8(mut r)?
+                if ptag == PATH_MOVE_TO {
+                    let px = read_f32(mut r)?
+                    let py = read_f32(mut r)?
+                    render_path_cmds.push(hemoui_core.PathCmd.MoveTo { x: px, y: py })
+                } else if ptag == PATH_LINE_TO {
+                    let px = read_f32(mut r)?
+                    let py = read_f32(mut r)?
+                    render_path_cmds.push(hemoui_core.PathCmd.LineTo { x: px, y: py })
+                } else if ptag == PATH_QUAD_TO {
+                    let cx = read_f32(mut r)?
+                    let cy = read_f32(mut r)?
+                    let px = read_f32(mut r)?
+                    let py = read_f32(mut r)?
+                    render_path_cmds.push(hemoui_core.PathCmd.QuadTo { cx: cx, cy: cy, x: px, y: py })
+                } else if ptag == PATH_CUBIC_TO {
+                    let c1x = read_f32(mut r)?
+                    let c1y = read_f32(mut r)?
+                    let c2x = read_f32(mut r)?
+                    let c2y = read_f32(mut r)?
+                    let px = read_f32(mut r)?
+                    let py = read_f32(mut r)?
+                    render_path_cmds.push(hemoui_core.PathCmd.CubicTo {
+                        c1x: c1x,
+                        c1y: c1y,
+                        c2x: c2x,
+                        c2y: c2y,
+                        x: px,
+                        y: py,
+                    })
+                } else if ptag == PATH_ARC {
+                    let cx = read_f32(mut r)?
+                    let cy = read_f32(mut r)?
+                    let rad = read_f32(mut r)?
+                    if rad < 0.0 {
+                        fail WireError.NonFiniteFloat
+                    }
+                    let start_angle = read_f32(mut r)?
+                    let end_angle = read_f32(mut r)?
+                    let ccw = read_u8(mut r)? != 0u8
+                    render_path_cmds.push(hemoui_core.PathCmd.Arc {
+                        cx: cx,
+                        cy: cy,
+                        r: rad,
+                        start_angle: start_angle,
+                        end_angle: end_angle,
+                        ccw: ccw,
+                    })
+                } else if ptag == PATH_CLOSE {
+                    render_path_cmds.push(hemoui_core.PathCmd.Close)
+                } else {
+                    fail WireError.InvalidTag
+                }
+            }
+            render_ops.push(hemoui_core.RenderOp.DrawPath {
+                rect: rect,
+                view_w: view_w,
+                view_h: view_h,
+                cmd_start: cmd_start,
+                cmd_len: path_cnt,
+                fill_color: fill_color,
+                stroke_color: stroke_color,
+                stroke_width: stroke_width,
+                fill_even_odd: fill_even_odd,
+            })
+        } else if tag == OP_DRAW_IMAGE {
+            let rect = read_rect(mut r)?
+            let img_idx = read_u32(mut r)?
+            let radius = read_f32(mut r)?
+            if radius < 0.0 {
+                fail WireError.NonFiniteFloat
+            }
+            let opacity = read_f32(mut r)?
+            if opacity < 0.0 || opacity > 1.0 {
+                fail WireError.NonFiniteFloat
+            }
+            render_ops.push(hemoui_core.RenderOp.DrawImage {
+                rect: rect,
+                image: hemoui_core.ImageId { index: img_idx },
+                radius: radius,
+                opacity: opacity,
             })
         } else {
             fail WireError.InvalidTag
@@ -882,6 +1177,43 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
             cmds.push(hemoui_core.HostCmd.RequestRedraw {
                 window: hemoui_core.WindowId { raw: win },
             })
+        } else if tag == CMD_REGISTER_IMAGE_URI {
+            let img_idx = read_u32(mut r)?
+            let uri = read_len_str(mut r, MAX_TEXT_BYTES)?
+            cmds.push(hemoui_core.HostCmd.RegisterImageUri {
+                image: hemoui_core.ImageId { index: img_idx },
+                uri: uri,
+            })
+        } else if tag == CMD_REGISTER_IMAGE_RGBA {
+            let img_idx = read_u32(mut r)?
+            let width = read_u32(mut r)?
+            let height = read_u32(mut r)?
+            let pixel_len = read_u32(mut r)?
+            if width == 0u32 || height == 0u32 {
+                fail WireError.NonFiniteFloat
+            }
+            if width > MAX_IMAGE_DIM || height > MAX_IMAGE_DIM {
+                fail WireError.LimitExceeded
+            }
+            if pixel_len > MAX_IMAGE_BYTES {
+                fail WireError.LimitExceeded
+            }
+            let expected = width.to_u64() * height.to_u64() * 4u64
+            if pixel_len.to_u64() != expected {
+                fail WireError.LimitExceeded
+            }
+            let raw = if r.take(pixel_len.to_u64()) is .Some(s) { s } else { fail WireError.Truncated }
+            cmds.push(hemoui_core.HostCmd.RegisterImageRgba {
+                image: hemoui_core.ImageId { index: img_idx },
+                width: width,
+                height: height,
+                pixels: raw.to_vec(),
+            })
+        } else if tag == CMD_RELEASE_IMAGE {
+            let img_idx = read_u32(mut r)?
+            cmds.push(hemoui_core.HostCmd.ReleaseImage {
+                image: hemoui_core.ImageId { index: img_idx },
+            })
         } else {
             fail WireError.InvalidTag
         }
@@ -895,6 +1227,7 @@ pub fn decode_frame_packet(data: [u8]) -> DecodedFrame fails { WireError } {
         header: header,
         render_strings: render_strings,
         render_ops: render_ops,
+        render_path_cmds: render_path_cmds,
         a11y_strings: a11y_strings,
         a11y_deltas: a11y_deltas,
         cmds: cmds,

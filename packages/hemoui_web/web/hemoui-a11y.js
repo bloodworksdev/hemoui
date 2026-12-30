@@ -8,6 +8,7 @@ import {
   A11Y_ROLE_BUTTON,
   A11Y_ROLE_DIALOG,
   A11Y_ROLE_GROUP,
+  A11Y_ROLE_IMAGE,
   A11Y_ROLE_LABEL,
   A11Y_ROLE_SCROLL_AREA,
   A11Y_ROLE_TEXT_INPUT,
@@ -52,6 +53,11 @@ function createElementForRole(doc, role) {
     case A11Y_ROLE_GROUP: {
       const el = doc.createElement("div");
       el.setAttribute("role", "group");
+      return el;
+    }
+    case A11Y_ROLE_IMAGE: {
+      const el = doc.createElement("span");
+      el.setAttribute("role", "img");
       return el;
     }
     case A11Y_ROLE_WINDOW:
@@ -150,7 +156,15 @@ export class DomA11yMirror {
     el.style.width = `${Math.max(0, node.bounds.w)}px`;
     el.style.height = `${Math.max(0, node.bounds.h)}px`;
 
-    if (node.name) {
+    if (node.role === A11Y_ROLE_IMAGE) {
+      if (node.name) {
+        el.removeAttribute("aria-hidden");
+        el.setAttribute("aria-label", node.name);
+      } else {
+        el.setAttribute("aria-hidden", "true");
+        el.removeAttribute("aria-label");
+      }
+    } else if (node.name) {
       el.setAttribute("aria-label", node.name);
       if (node.role === A11Y_ROLE_BUTTON || node.role === A11Y_ROLE_LABEL) {
         el.textContent = node.name;

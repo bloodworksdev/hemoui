@@ -81,6 +81,12 @@ pub struct InputOutcome {
     pub dismissed_overlay: Option<NodeId>
 }
 
+@derive(Copy, Eq)
+pub struct ImageMeta {
+    pub intrinsic_size: Size
+    pub alive: bool
+}
+
 /// Core retained UI runtime managing multi-window trees, persistent styles, 2-phase input routing,
 /// accessibility deltas, and flat `RenderList` emission with zero steady-state heap allocations.
 pub struct UiRuntime {
@@ -102,6 +108,7 @@ pub struct UiRuntime {
     pub a11y_strings: Vec<str>
     pub focus_order: Vec<NodeId>
     pub frame_number: u64
+    priv images: Vec<ImageMeta>
     priv active_window: WindowId
     priv stack: Vec<u32>
     priv key_stack: Vec<u64>
@@ -130,6 +137,7 @@ pub fn UiRuntime.with_capacity(node_cap: u64) -> UiRuntime {
         a11y_strings: Vec.with_capacity<str>(node_cap),
         focus_order: Vec.with_capacity<NodeId>(node_cap),
         frame_number: 0u64,
+        images: Vec.with_capacity<ImageMeta>(16),
         active_window: WindowId.primary(),
         stack: Vec.with_capacity<u32>(32),
         key_stack: Vec.with_capacity<u64>(32),
@@ -169,6 +177,64 @@ pub fn UiRuntime.request_http(mut rt: UiRuntime, req_id: u64, method: str, url: 
 
 pub fn UiRuntime.set_timer(mut rt: UiRuntime, timer_id: u64, delay_ms: u64) {
     rt.pending_cmds.push(HostCmd.SetTimer { timer_id: timer_id, delay_ms: delay_ms })
+}
+
+pub fn UiRuntime.register_image_uri(mut rt: UiRuntime, uri: str, intrinsic_size: Size) -> ImageId {
+    if uri.is_empty() || uri.len() > 65536u64 {
+        return ImageId.none()
+    }
+    if !intrinsic_size.w.is_finite()
+        || !intrinsic_size.h.is_finite()
+        || intrinsic_size.w < 0.0
+        || intrinsic_size.h < 0.0
+    {
+        return ImageId.none()
+    }
+    let idx = rt.images.len().to_u32()
+    rt.images.push(ImageMeta { intrinsic_size: intrinsic_size, alive: true })
+    let id = ImageId { index: idx }
+    rt.pending_cmds.push(HostCmd.RegisterImageUri { image: id, uri: uri.clone() })
+    id
+}
+
+pub fn UiRuntime.register_image_rgba(mut rt: UiRuntime, width: u32, height: u32, move pixels: Vec<u8>) -> ImageId {
+    if width == 0u32 || height == 0u32 || width > 4096u32 || height > 4096u32 {
+        return ImageId.none()
+    }
+    let expected = width.to_u64() * height.to_u64() * 4u64
+    if expected > 4194304u64 || pixels.len() != expected {
+        return ImageId.none()
+    }
+    let idx = rt.images.len().to_u32()
+    rt.images.push(ImageMeta {
+        intrinsic_size: Size { w: width.to_f64().to_f32(), h: height.to_f64().to_f32() },
+        alive: true,
+    })
+    let id = ImageId { index: idx }
+    rt.pending_cmds.push(HostCmd.RegisterImageRgba {
+        image: id,
+        width: width,
+        height: height,
+        pixels: move pixels,
+    })
+    id
+}
+
+pub fn UiRuntime.release_image(mut rt: UiRuntime, id: ImageId) {
+    if ImageId.is_none(id) { return }
+    let idx = id.index.to_u64()
+    if idx >= rt.images.len() { return }
+    if !rt.images[idx].alive { return }
+    rt.images[idx] = ImageMeta { alive: false, ..rt.images[idx] }
+    rt.pending_cmds.push(HostCmd.ReleaseImage { image: id })
+}
+
+pub fn UiRuntime.image_size_of(rt: UiRuntime, id: ImageId) -> Size {
+    if ImageId.is_none(id) { return Size.zero() }
+    let idx = id.index.to_u64()
+    if idx >= rt.images.len() { return Size.zero() }
+    if !rt.images[idx].alive { return Size.zero() }
+    rt.images[idx].intrinsic_size
 }
 
 pub fn UiRuntime.text_value_of(rt: UiRuntime, id: NodeId) -> str {
@@ -609,11 +675,109 @@ pub fn UiRuntime.spacer(mut rt: UiRuntime, key: u64, flex_grow: f32) -> Response
     UiRuntime.surface(mut rt, key, StyleId.default_id(), spec)
 }
 
+/// Decorative built-in vector icon (`aria-hidden="true"` in DOM accessibility mirror).
+pub fn UiRuntime.icon(mut rt: UiRuntime, key: u64, icon: IconKind, style: StyleId, spec: LayoutSpec) -> Response {
+    UiRuntime.icon_labeled(mut rt, key, icon, "", style, spec)
+}
+
+/// Accessible standalone built-in vector icon with explicit `aria-label`.
+pub fn UiRuntime.icon_labeled(
+    mut rt: UiRuntime,
+    key: u64,
+    icon: IconKind,
+    label: str,
+    style: StyleId,
+    spec: LayoutSpec,
+) -> Response {
+    let id = upsert_node(
+        mut rt,
+        key,
+        KIND_ICON,
+        style,
+        spec,
+        false,
+        false,
+        false,
+        false,
+        false,
+        A11Y_ROLE_IMAGE,
+        true,
+        label,
+    )
+    let idx = id.index.to_u64()
+    let kind_u8 = IconKind.to_u8(icon)
+    let m = SlabArena.get_meta(rt.arena, idx)
+    if m.icon_kind != kind_u8 {
+        set_meta(mut rt.arena, idx, NodeMeta {
+            icon_kind: kind_u8,
+            dirty_paint: true,
+            ..m
+        })
+    }
+    build_response(mut rt, id)
+}
+
+/// Decorative retained image widget (`aria-hidden="true"` in DOM accessibility mirror).
+pub fn UiRuntime.image(
+    mut rt: UiRuntime,
+    key: u64,
+    image: ImageId,
+    style: StyleId,
+    spec: LayoutSpec,
+    opacity: f32,
+) -> Response {
+    UiRuntime.image_labeled(mut rt, key, image, "", style, spec, opacity)
+}
+
+/// Accessible retained image widget with explicit `alt` label.
+pub fn UiRuntime.image_labeled(
+    mut rt: UiRuntime,
+    key: u64,
+    image: ImageId,
+    label: str,
+    style: StyleId,
+    spec: LayoutSpec,
+    opacity: f32,
+) -> Response {
+    let id = upsert_node(
+        mut rt,
+        key,
+        KIND_IMAGE,
+        style,
+        spec,
+        false,
+        false,
+        false,
+        false,
+        false,
+        A11Y_ROLE_IMAGE,
+        true,
+        label,
+    )
+    let idx = id.index.to_u64()
+    let safe_opacity = if opacity.is_finite() { clamp_f32(opacity, 0.0, 1.0) } else { 0.0 }
+    let m = SlabArena.get_meta(rt.arena, idx)
+    let img_changed = m.image_index != image.index
+    let op_changed = m.media_opacity != safe_opacity
+    if img_changed || op_changed {
+        set_meta(mut rt.arena, idx, NodeMeta {
+            image_index: image.index,
+            media_opacity: safe_opacity,
+            dirty_paint: true,
+            ..m
+        })
+        if img_changed {
+            SlabArena.mark_dirty_layout(mut rt.arena, id.index)
+        }
+    }
+    build_response(mut rt, id)
+}
+
 // ============================================================================
 // Layout Solver (Dirty-Subtree Aware)
 // ============================================================================
 
-priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, idx: u64) -> Size needs { TextEngine } {
+priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta], idx: u64) -> Size needs { TextEngine } {
     let m = SlabArena.get_meta(arena, idx)
     let sp = SlabArena.get_spec(arena, idx)
 
@@ -633,6 +797,32 @@ priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, idx: u64) -> Size
         }
     }
 
+    if m.kind == KIND_ICON {
+        let resolved = StyleSheet.resolve(styles, StyleId { index: m.style_index }, InteractionFlags.none())
+        let base = max_f32(16.0, resolved.font_size)
+        let w = if sp.pref_w > 0.0 { sp.pref_w } else { base + sp.pad_left + sp.pad_right }
+        let h = if sp.pref_h > 0.0 { sp.pref_h } else { base + sp.pad_top + sp.pad_bottom }
+        return Size {
+            w: clamp_f32(w, sp.min_w, sp.max_w),
+            h: clamp_f32(h, sp.min_h, sp.max_h),
+        }
+    }
+
+    if m.kind == KIND_IMAGE {
+        let intrinsic = if m.image_index != IMAGE_NONE_INDEX && m.image_index.to_u64() < images.len() {
+            let im = images[m.image_index.to_u64()]
+            if im.alive { im.intrinsic_size } else { Size.zero() }
+        } else {
+            Size.zero()
+        }
+        let w = if sp.pref_w > 0.0 { sp.pref_w } else { intrinsic.w + sp.pad_left + sp.pad_right }
+        let h = if sp.pref_h > 0.0 { sp.pref_h } else { intrinsic.h + sp.pad_top + sp.pad_bottom }
+        return Size {
+            w: clamp_f32(w, sp.min_w, sp.max_w),
+            h: clamp_f32(h, sp.min_h, sp.max_h),
+        }
+    }
+
     let sum_w: f32 = 0.0
     let sum_h: f32 = 0.0
     let max_w: f32 = 0.0
@@ -643,7 +833,7 @@ priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, idx: u64) -> Size
         let c_idx = child.to_u64()
         let cm = SlabArena.get_meta(arena, c_idx)
         if cm.kind != KIND_OVERLAY {
-            let cs = measure_node(mut arena, styles, c_idx)
+            let cs = measure_node(mut arena, styles, images, c_idx)
             sum_w += cs.w
             sum_h += cs.h
             max_w = max_f32(max_w, cs.w)
@@ -668,7 +858,7 @@ priv fn measure_node(mut arena: SlabArena, styles: StyleSheet, idx: u64) -> Size
     }
 }
 
-priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, y: f32, avail_w: f32, avail_h: f32) needs { TextEngine } {
+priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, images: [ImageMeta], idx: u64, x: f32, y: f32, avail_w: f32, avail_h: f32) needs { TextEngine } {
     let m = SlabArena.get_meta(arena, idx)
     let sp = SlabArena.get_spec(arena, idx)
     let old_box = SlabArena.get_box(arena, idx)
@@ -694,7 +884,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind != KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, ci)
+                let cs = measure_node(mut arena, styles, images, ci)
                 if csp.flex_grow > 0.0 {
                     total_grow += csp.flex_grow
                 } else {
@@ -713,7 +903,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind == KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, ci)
+                let cs = measure_node(mut arena, styles, images, ci)
                 let ow = if cs.w > 0.0 { min_f32(cs.w, box_w) } else { box_w }
                 let oh = if cs.h > 0.0 { min_f32(cs.h, box_h) } else { box_h }
                 let ox = if csp.align == ALIGN_CENTER {
@@ -730,10 +920,10 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
                 } else {
                     y
                 }
-                layout_node(mut arena, styles, ci, ox, oy, ow, oh)
+                layout_node(mut arena, styles, images, ci, ox, oy, ow, oh)
             } else {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, ci)
+                let cs = measure_node(mut arena, styles, images, ci)
                 let cw = if csp.flex_grow > 0.0 && total_grow > 0.0 {
                     rem_w * (csp.flex_grow / total_grow)
                 } else {
@@ -747,7 +937,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
                 } else {
                     inner_y
                 }
-                layout_node(mut arena, styles, ci, cursor_x, cy, cw, ch)
+                layout_node(mut arena, styles, images, ci, cursor_x, cy, cw, ch)
                 let placed = SlabArena.get_box(arena, ci)
                 cursor_x += placed.w + sp.gap
                 content_w = max_f32(content_w, (placed.x + placed.w) - inner_x)
@@ -765,7 +955,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind != KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, ci)
+                let cs = measure_node(mut arena, styles, images, ci)
                 if csp.flex_grow > 0.0 {
                     total_grow += csp.flex_grow
                 } else {
@@ -786,7 +976,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
             let cm = SlabArena.get_meta(arena, ci)
             if cm.kind == KIND_OVERLAY {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, ci)
+                let cs = measure_node(mut arena, styles, images, ci)
                 let ow = if cs.w > 0.0 { min_f32(cs.w, box_w) } else { box_w }
                 let oh = if cs.h > 0.0 { min_f32(cs.h, box_h) } else { box_h }
                 let ox = if csp.align == ALIGN_CENTER {
@@ -803,10 +993,10 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
                 } else {
                     y
                 }
-                layout_node(mut arena, styles, ci, ox, oy, ow, oh)
+                layout_node(mut arena, styles, images, ci, ox, oy, ow, oh)
             } else {
                 let csp = SlabArena.get_spec(arena, ci)
-                let cs = measure_node(mut arena, styles, ci)
+                let cs = measure_node(mut arena, styles, images, ci)
                 let ch = if csp.flex_grow > 0.0 && total_grow > 0.0 {
                     rem_h * (csp.flex_grow / total_grow)
                 } else {
@@ -826,7 +1016,7 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
                 } else {
                     inner_x - scroll_x
                 }
-                layout_node(mut arena, styles, ci, cx, cursor_y, cw, ch)
+                layout_node(mut arena, styles, images, ci, cx, cursor_y, cw, ch)
                 let placed = SlabArena.get_box(arena, ci)
                 cursor_y += placed.h + sp.gap
                 content_w = max_f32(content_w, placed.w)
@@ -840,10 +1030,10 @@ priv fn layout_node(mut arena: SlabArena, styles: StyleSheet, idx: u64, x: f32, 
         while c != NODE_NONE_INDEX {
             let ci = c.to_u64()
             let cm = SlabArena.get_meta(arena, ci)
-            let cs = measure_node(mut arena, styles, ci)
+            let cs = measure_node(mut arena, styles, images, ci)
             let cw = if m.kind == KIND_OVERLAY && cs.w > 0.0 { min_f32(cs.w, inner_w) } else { inner_w }
             let ch = if m.kind == KIND_OVERLAY && cs.h > 0.0 { min_f32(cs.h, inner_h) } else { inner_h }
-            layout_node(mut arena, styles, ci, inner_x, inner_y, cw, ch)
+            layout_node(mut arena, styles, images, ci, inner_x, inner_y, cw, ch)
             let placed = SlabArena.get_box(arena, ci)
             content_w = max_f32(content_w, placed.w)
             content_h = max_f32(content_h, placed.h)
@@ -1010,6 +1200,56 @@ priv fn emit_node_paint(
                 })
             }
         }
+    } else if m.kind == KIND_ICON {
+        let inner = Rect.inset(rect, Edges {
+            top: sp.pad_top,
+            right: sp.pad_right,
+            bottom: sp.pad_bottom,
+            left: sp.pad_left,
+        })
+        if inner.w > 0.0 && inner.h > 0.0 && resolved.fg.a > 0u8 {
+            emit_builtin_icon_path(IconKind.from_u8(m.icon_kind), inner, resolved.fg, mut list)
+        }
+    } else if m.kind == KIND_IMAGE {
+        if m.image_index != IMAGE_NONE_INDEX && m.image_index.to_u64() < rt.images.len() {
+            let im = rt.images[m.image_index.to_u64()]
+            if im.alive {
+                let bw = if resolved.border_width.is_finite() && resolved.border_width > 0.0 {
+                    resolved.border_width
+                } else {
+                    0.0
+                }
+                let rad = if resolved.radius.is_finite() && resolved.radius > 0.0 {
+                    resolved.radius
+                } else {
+                    0.0
+                }
+                let inset_top = max_f32(sp.pad_top, bw)
+                let inset_right = max_f32(sp.pad_right, bw)
+                let inset_bottom = max_f32(sp.pad_bottom, bw)
+                let inset_left = max_f32(sp.pad_left, bw)
+                let inner = Rect.inset(rect, Edges {
+                    top: inset_top,
+                    right: inset_right,
+                    bottom: inset_bottom,
+                    left: inset_left,
+                })
+                let inner_radius = max_f32(0.0, rad - max_f32(min_f32(sp.pad_left, sp.pad_top), bw))
+                let alpha = if resolved.opacity.is_finite() && m.media_opacity.is_finite() {
+                    clamp_f32(resolved.opacity * m.media_opacity, 0.0, 1.0)
+                } else {
+                    0.0
+                }
+                if inner.w > 0.0 && inner.h > 0.0 && alpha > 0.0 {
+                    list.ops.push(RenderOp.DrawImage {
+                        rect: inner,
+                        image: ImageId { index: m.image_index },
+                        radius: inner_radius,
+                        opacity: alpha,
+                    })
+                }
+            }
+        }
     }
 
     let parent_id = if m.parent == NODE_NONE_INDEX {
@@ -1165,7 +1405,7 @@ pub fn UiRuntime.end_frame(mut rt: UiRuntime) needs { TextEngine } fails { UiErr
 
     let root_meta = SlabArena.get_meta(rt.arena, root_id.index.to_u64())
     if root_meta.dirty_layout {
-        layout_node(mut rt.arena, rt.styles, root_id.index.to_u64(), 0.0, 0.0, viewport.w, viewport.h)
+        layout_node(mut rt.arena, rt.styles, rt.images.view_of(), root_id.index.to_u64(), 0.0, 0.0, viewport.w, viewport.h)
         rt.layout_passes += 1
     }
 

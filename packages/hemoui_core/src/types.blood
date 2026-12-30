@@ -40,6 +40,26 @@ pub fn NodeId.is_some(id: NodeId) -> bool {
     id.index != NODE_NONE_INDEX
 }
 
+/// Opaque handle into `UiRuntime`'s image registry.
+@derive(Copy, Eq, Ord, Hash)
+pub struct ImageId {
+    pub index: u32
+}
+
+pub const IMAGE_NONE_INDEX: u32 = 4294967295u32
+
+pub fn ImageId.none() -> ImageId {
+    ImageId { index: IMAGE_NONE_INDEX }
+}
+
+pub fn ImageId.is_none(id: ImageId) -> bool {
+    id.index == IMAGE_NONE_INDEX
+}
+
+pub fn ImageId.is_some(id: ImageId) -> bool {
+    id.index != IMAGE_NONE_INDEX
+}
+
 /// Persistent handle into `StyleSheet` (never expires across frames).
 @derive(Copy, Eq, Ord, Hash)
 pub struct StyleId {

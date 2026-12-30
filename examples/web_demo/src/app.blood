@@ -34,6 +34,9 @@ pub struct DemoStyles {
     pub swatch_surface: hemoui_core.StyleId
     pub swatch_elevated: hemoui_core.StyleId
     pub swatch_focus: hemoui_core.StyleId
+    pub icon_accent: hemoui_core.StyleId
+    pub icon_muted: hemoui_core.StyleId
+    pub image_badge: hemoui_core.StyleId
     pub modal: hemoui_core.StyleId
 }
 
@@ -61,6 +64,7 @@ pub struct DemoState {
 pub struct DemoApp {
     pub session: hemoui_web.WebSession
     pub styles: DemoStyles
+    pub badge_image: hemoui_core.ImageId
     pub state: DemoState
 }
 
@@ -419,6 +423,64 @@ priv fn rule_swatch(bg: hemoui_core.Color, border: hemoui_core.Color) -> hemoui_
     }
 }
 
+priv fn rule_image_badge(p: ThemePalette) -> hemoui_core.StyleRule {
+    let base = hemoui_core.StateSlot.with_radius(
+        hemoui_core.StateSlot.with_border(
+            hemoui_core.StateSlot.with_bg(hemoui_core.StateSlot.empty(), p.sub_surface),
+            p.sec_border,
+            1.0,
+        ),
+        6.0,
+    )
+    hemoui_core.StyleRule {
+        base: base,
+        hover: hemoui_core.StateSlot.empty(),
+        active: hemoui_core.StateSlot.empty(),
+        focus_visible: hemoui_core.StateSlot.empty(),
+        disabled: hemoui_core.StateSlot.empty(),
+    }
+}
+
+priv fn build_procedural_badge_rgba() -> Vec<u8> {
+    let size: u32 = 16u32
+    let pixels: Vec<u8> = Vec.with_capacity<u8>(1024u64)
+    for py in 0u32..size {
+        for px in 0u32..size {
+            let dx = if px >= 8u32 { px - 8u32 } else { 7u32 - px }
+            let dy = if py >= 8u32 { py - 8u32 } else { 7u32 - py }
+            let manhattan = dx + dy
+            let is_border = px == 0u32 || py == 0u32 || px == 15u32 || py == 15u32
+            let is_diamond = manhattan <= 4u32
+            let is_ring = manhattan == 5u32
+            if is_border {
+                pixels.push(244u8)
+                pixels.push(63u8)
+                pixels.push(94u8)
+                pixels.push(255u8)
+            } else if is_diamond {
+                pixels.push(255u8)
+                pixels.push(241u8)
+                pixels.push(242u8)
+                pixels.push(255u8)
+            } else if is_ring {
+                pixels.push(251u8)
+                pixels.push(191u8)
+                pixels.push(36u8)
+                pixels.push(255u8)
+            } else {
+                let r: u8 = (24u32 + px * 12u32).to_u8()
+                let g: u8 = (24u32 + py * 3u32).to_u8()
+                let b: u8 = (56u32 + (15u32 - px) * 6u32).to_u8()
+                pixels.push(r)
+                pixels.push(g)
+                pixels.push(b)
+                pixels.push(255u8)
+            }
+        }
+    }
+    pixels
+}
+
 priv fn rule_modal(p: ThemePalette) -> hemoui_core.StyleRule {
     let base = hemoui_core.StateSlot.with_shadow(
         hemoui_core.StateSlot.with_radius(
@@ -475,6 +537,9 @@ priv fn build_styles(mut sheet: hemoui_core.StyleSheet, dark: bool) -> DemoStyle
         swatch_surface: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.surface, p.sec_border)),
         swatch_elevated: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.sub_surface, p.sec_border)),
         swatch_focus: hemoui_core.StyleSheet.insert(mut sheet, move rule_swatch(p.focus_ring, p.sec_border)),
+        icon_accent: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.accent, 18.0, 500u16, false)),
+        icon_muted: hemoui_core.StyleSheet.insert(mut sheet, move hemoui_core.StyleRule.text(p.text_muted, 18.0, 500u16, false)),
+        image_badge: hemoui_core.StyleSheet.insert(mut sheet, move rule_image_badge(p)),
         modal: hemoui_core.StyleSheet.insert(mut sheet, move rule_modal(p)),
     }
 }
@@ -509,12 +574,22 @@ priv fn apply_theme(mut sheet: hemoui_core.StyleSheet, s: DemoStyles, dark: bool
     hemoui_core.StyleSheet.update(mut sheet, s.swatch_surface, move rule_swatch(p.surface, p.sec_border))?
     hemoui_core.StyleSheet.update(mut sheet, s.swatch_elevated, move rule_swatch(p.sub_surface, p.sec_border))?
     hemoui_core.StyleSheet.update(mut sheet, s.swatch_focus, move rule_swatch(p.focus_ring, p.sec_border))?
+    hemoui_core.StyleSheet.update(mut sheet, s.icon_accent, move hemoui_core.StyleRule.text(p.accent, 18.0, 500u16, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.icon_muted, move hemoui_core.StyleRule.text(p.text_muted, 18.0, 500u16, false))?
+    hemoui_core.StyleSheet.update(mut sheet, s.image_badge, move rule_image_badge(p))?
     hemoui_core.StyleSheet.update(mut sheet, s.modal, move rule_modal(p))?
 }
 
 pub fn DemoApp.new(width: f32, height: f32, scale: f32) -> DemoApp {
     let session = hemoui_web.WebSession.new(width, height, scale)
     let styles = build_styles(mut session.runtime.styles, true)
+    let badge_pixels = build_procedural_badge_rgba()
+    let badge_image = hemoui_core.UiRuntime.register_image_rgba(
+        mut session.runtime,
+        16u32,
+        16u32,
+        move badge_pixels,
+    )
 
     // Global shortcut 'm' (109) toggles modal when not typing; Ctrl+S overrides text input.
     hemoui_core.UiRuntime.register_shortcut(
@@ -539,6 +614,7 @@ pub fn DemoApp.new(width: f32, height: f32, scale: f32) -> DemoApp {
     DemoApp {
         session: session,
         styles: styles,
+        badge_image: badge_image,
         state: DemoState {
             dark_mode: true,
             active_tab: TAB_WORKBENCH,
@@ -652,6 +728,7 @@ priv fn swatch_row(
 priv fn render_header(
     mut rt: hemoui_core.UiRuntime,
     styles: DemoStyles,
+    badge_image: hemoui_core.ImageId,
     mut st: DemoState,
     content_w: f32,
     is_wide: bool,
@@ -663,14 +740,23 @@ priv fn render_header(
     let saves = st.save_count
     let timers = st.timer_ticks
     let stats_line = "Count: $left_c  Right: $right_c  Middle: $mid_c  Saves: $saves  Timers: $timers"
+    let theme_icon = if st.dark_mode { hemoui_core.IconKind.Sun } else { hemoui_core.IconKind.Moon }
 
     if is_wide {
         let header_spec = hemoui_core.LayoutSpec {
             align: hemoui_core.ALIGN_CENTER,
-            ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 46.0), 12.0)
+            ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 46.0), 10.0)
         }
         let _ = hemoui_core.UiRuntime.row(mut rt, 10u64, hemoui_core.StyleId.default_id(), header_spec) { mut h =>
-            let title_col_w = hemoui_core.max_f32(280.0, content_w - 310.0)
+            let _ = hemoui_core.UiRuntime.image(
+                mut h,
+                401u64,
+                badge_image,
+                styles.image_badge,
+                hemoui_core.LayoutSpec.fixed(24.0, 24.0),
+                1.0,
+            )
+            let title_col_w = hemoui_core.max_f32(220.0, content_w - 404.0)
             let _ = hemoui_core.UiRuntime.column(
                 mut h,
                 11u64,
@@ -739,6 +825,14 @@ priv fn render_header(
                 }
             }?
 
+            let _ = hemoui_core.UiRuntime.icon(
+                mut h,
+                402u64,
+                theme_icon,
+                styles.icon_muted,
+                hemoui_core.LayoutSpec.fixed(18.0, 18.0),
+            )
+
             let theme_btn = hemoui_core.UiRuntime.button(
                 mut h,
                 18u64,
@@ -759,13 +853,31 @@ priv fn render_header(
     } else {
         let header_spec = hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 86.0), 8.0)
         let _ = hemoui_core.UiRuntime.column(mut rt, 10u64, hemoui_core.StyleId.default_id(), header_spec) { mut h =>
-            let _ = hemoui_core.UiRuntime.label(
+            let _ = hemoui_core.UiRuntime.row(
                 mut h,
-                12u64,
-                "HemoUI Workbench",
-                styles.heading,
-                hemoui_core.LayoutSpec.fixed(content_w, 26.0),
-            )
+                403u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 26.0), 8.0)
+                },
+            ) { mut hr =>
+                let _ = hemoui_core.UiRuntime.image(
+                    mut hr,
+                    401u64,
+                    badge_image,
+                    styles.image_badge,
+                    hemoui_core.LayoutSpec.fixed(20.0, 20.0),
+                    1.0,
+                )
+                let _ = hemoui_core.UiRuntime.label(
+                    mut hr,
+                    12u64,
+                    "HemoUI Workbench",
+                    styles.heading,
+                    hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(180.0, content_w - 28.0), 26.0),
+                )
+            }?
             let _ = hemoui_core.UiRuntime.label(
                 mut h,
                 13u64,
@@ -777,7 +889,10 @@ priv fn render_header(
                 mut h,
                 15u64,
                 hemoui_core.StyleId.default_id(),
-                hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 32.0), 8.0),
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 32.0), 6.0)
+                },
             ) { mut mr =>
                 let wb_btn = hemoui_core.UiRuntime.button(
                     mut mr,
@@ -810,6 +925,13 @@ priv fn render_header(
                     changed = true
                 }
                 let _ = hemoui_core.UiRuntime.spacer(mut mr, 14u64, 1.0)
+                let _ = hemoui_core.UiRuntime.icon(
+                    mut mr,
+                    402u64,
+                    theme_icon,
+                    styles.icon_muted,
+                    hemoui_core.LayoutSpec.fixed(18.0, 18.0),
+                )
                 let theme_btn = hemoui_core.UiRuntime.button(
                     mut mr,
                     18u64,
@@ -950,21 +1072,38 @@ priv fn render_left_column(
             hemoui_core.StyleId.default_id(),
             hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(left_w, 68.0), 8.0),
         ) { mut c =>
-            let inp = hemoui_core.UiRuntime.text_input(
+            let _ = hemoui_core.UiRuntime.row(
                 mut c,
-                31u64,
-                "Type text or IME (Enter submits, Ctrl+S saves)",
-                styles.input,
-                hemoui_core.LayoutSpec.with_pad(
-                    hemoui_core.LayoutSpec.fixed(left_w, 40.0),
-                    hemoui_core.Edges.xy(12.0, 8.0),
-                ),
-                false,
-            )
-            if inp.submitted {
-                st.submitted_note = hemoui_core.UiRuntime.text_value_of(c, inp.id)
-                changed = true
-            }
+                410u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(left_w, 40.0), 8.0)
+                },
+            ) { mut ir =>
+                let _ = hemoui_core.UiRuntime.icon(
+                    mut ir,
+                    411u64,
+                    hemoui_core.IconKind.Search,
+                    styles.icon_muted,
+                    hemoui_core.LayoutSpec.fixed(18.0, 18.0),
+                )
+                let inp = hemoui_core.UiRuntime.text_input(
+                    mut ir,
+                    31u64,
+                    "Type text or IME (Enter submits, Ctrl+S saves)",
+                    styles.input,
+                    hemoui_core.LayoutSpec.with_pad(
+                        hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(180.0, left_w - 26.0), 40.0),
+                        hemoui_core.Edges.xy(12.0, 8.0),
+                    ),
+                    false,
+                )
+                if inp.submitted {
+                    st.submitted_note = hemoui_core.UiRuntime.text_value_of(ir, inp.id)
+                    changed = true
+                }
+            }?
             let status_copy = st.http_status_line.clone()
             let note_line = if st.submitted_note.is_empty() {
                 status_copy
@@ -972,13 +1111,35 @@ priv fn render_left_column(
                 let sub = st.submitted_note.clone()
                 "Submitted: $sub   $status_copy"
             }
-            let _ = hemoui_core.UiRuntime.label(
+            let _ = hemoui_core.UiRuntime.row(
                 mut c,
-                32u64,
-                note_line,
-                styles.mono_muted,
-                hemoui_core.LayoutSpec.fixed(left_w, 20.0),
-            )
+                412u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(left_w, 20.0), 6.0)
+                },
+            ) { mut sr =>
+                let status_icon = if st.http_in_flight {
+                    hemoui_core.IconKind.Refresh
+                } else {
+                    hemoui_core.IconKind.Info
+                }
+                let _ = hemoui_core.UiRuntime.icon(
+                    mut sr,
+                    413u64,
+                    status_icon,
+                    styles.icon_accent,
+                    hemoui_core.LayoutSpec.fixed(16.0, 16.0),
+                )
+                let _ = hemoui_core.UiRuntime.label(
+                    mut sr,
+                    32u64,
+                    note_line,
+                    styles.mono_muted,
+                    hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(180.0, left_w - 22.0), 20.0),
+                )
+            }?
         }?
 
         let _ = hemoui_core.UiRuntime.row(
@@ -1049,6 +1210,7 @@ priv fn render_left_column(
 priv fn render_inspector_column(
     mut rt: hemoui_core.UiRuntime,
     styles: DemoStyles,
+    badge_image: hemoui_core.ImageId,
     mut st: DemoState,
     right_w: f32,
     body_h: f32,
@@ -1067,13 +1229,45 @@ priv fn render_inspector_column(
             14.0,
         ),
     ) { mut insp =>
-        let _ = hemoui_core.UiRuntime.label(
+        let _ = hemoui_core.UiRuntime.row(
             mut insp,
-            210u64,
-            "Inspector",
-            styles.section_title,
-            hemoui_core.LayoutSpec.fixed(panel_inner_w, 22.0),
-        )
+            420u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(panel_inner_w, 22.0), 8.0)
+            },
+        ) { mut ih =>
+            let _ = hemoui_core.UiRuntime.icon(
+                mut ih,
+                421u64,
+                hemoui_core.IconKind.Info,
+                styles.icon_accent,
+                hemoui_core.LayoutSpec.fixed(18.0, 18.0),
+            )
+            let _ = hemoui_core.UiRuntime.label(
+                mut ih,
+                210u64,
+                "Inspector",
+                styles.section_title,
+                hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(100.0, panel_inner_w - 78.0), 22.0),
+            )
+            let _ = hemoui_core.UiRuntime.icon(
+                mut ih,
+                422u64,
+                hemoui_core.IconKind.Check,
+                styles.icon_muted,
+                hemoui_core.LayoutSpec.fixed(16.0, 16.0),
+            )
+            let _ = hemoui_core.UiRuntime.image(
+                mut ih,
+                423u64,
+                badge_image,
+                styles.image_badge,
+                hemoui_core.LayoutSpec.fixed(20.0, 20.0),
+                1.0,
+            )
+        }?
 
         let clamped_cnt: i64 = if st.left_clicks < 0 {
             0
@@ -1343,21 +1537,38 @@ priv fn render_workbench_narrow(
             )
         }?
 
-        let inp = hemoui_core.UiRuntime.text_input(
+        let _ = hemoui_core.UiRuntime.row(
             mut col,
-            31u64,
-            "Type text or IME (Enter submits, Ctrl+S saves)",
-            styles.input,
-            hemoui_core.LayoutSpec.with_pad(
-                hemoui_core.LayoutSpec.fixed(content_w, 40.0),
-                hemoui_core.Edges.xy(12.0, 8.0),
-            ),
-            false,
-        )
-        if inp.submitted {
-            st.submitted_note = hemoui_core.UiRuntime.text_value_of(col, inp.id)
-            changed = true
-        }
+            410u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 40.0), 8.0)
+            },
+        ) { mut ir =>
+            let _ = hemoui_core.UiRuntime.icon(
+                mut ir,
+                411u64,
+                hemoui_core.IconKind.Search,
+                styles.icon_muted,
+                hemoui_core.LayoutSpec.fixed(18.0, 18.0),
+            )
+            let inp = hemoui_core.UiRuntime.text_input(
+                mut ir,
+                31u64,
+                "Type text or IME (Enter submits, Ctrl+S saves)",
+                styles.input,
+                hemoui_core.LayoutSpec.with_pad(
+                    hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(180.0, content_w - 26.0), 40.0),
+                    hemoui_core.Edges.xy(12.0, 8.0),
+                ),
+                false,
+            )
+            if inp.submitted {
+                st.submitted_note = hemoui_core.UiRuntime.text_value_of(ir, inp.id)
+                changed = true
+            }
+        }?
         let status_copy = st.http_status_line.clone()
         let note_line = if st.submitted_note.is_empty() {
             status_copy
@@ -1365,13 +1576,35 @@ priv fn render_workbench_narrow(
             let sub = st.submitted_note.clone()
             "Submitted: $sub   $status_copy"
         }
-        let _ = hemoui_core.UiRuntime.label(
+        let _ = hemoui_core.UiRuntime.row(
             mut col,
-            32u64,
-            note_line,
-            styles.mono_muted,
-            hemoui_core.LayoutSpec.fixed(content_w, 18.0),
-        )
+            412u64,
+            hemoui_core.StyleId.default_id(),
+            hemoui_core.LayoutSpec {
+                align: hemoui_core.ALIGN_CENTER,
+                ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(content_w, 18.0), 6.0)
+            },
+        ) { mut sr =>
+            let status_icon = if st.http_in_flight {
+                hemoui_core.IconKind.Refresh
+            } else {
+                hemoui_core.IconKind.Info
+            }
+            let _ = hemoui_core.UiRuntime.icon(
+                mut sr,
+                413u64,
+                status_icon,
+                styles.icon_accent,
+                hemoui_core.LayoutSpec.fixed(16.0, 16.0),
+            )
+            let _ = hemoui_core.UiRuntime.label(
+                mut sr,
+                32u64,
+                note_line,
+                styles.mono_muted,
+                hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(180.0, content_w - 22.0), 18.0),
+            )
+        }?
 
         // Compact mobile progress bar + list header
         let m_cnt: i64 = if st.left_clicks < 0 { 0 } else if st.left_clicks > 10 { 10 } else { st.left_clicks }
@@ -1458,6 +1691,7 @@ priv fn render_workbench_narrow(
 priv fn render_tokens_view(
     mut rt: hemoui_core.UiRuntime,
     styles: DemoStyles,
+    badge_image: hemoui_core.ImageId,
     dark_mode: bool,
     content_w: f32,
     body_h: f32,
@@ -1519,6 +1753,38 @@ priv fn render_tokens_view(
                 swatch_row(mut pal, 330u64, "Panel Surface", "Primary container layer", styles.swatch_surface, inner_w, styles)?
                 swatch_row(mut pal, 340u64, "Elevated Tonal", "Borderless inner group", styles.swatch_elevated, inner_w, styles)?
                 swatch_row(mut pal, 350u64, "Focus Ring", "Accessible keyboard focus", styles.swatch_focus, inner_w, styles)?
+                let _ = hemoui_core.UiRuntime.row(
+                    mut pal,
+                    440u64,
+                    hemoui_core.StyleId.default_id(),
+                    hemoui_core.LayoutSpec {
+                        align: hemoui_core.ALIGN_CENTER,
+                        ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(inner_w, 32.0), 12.0)
+                    },
+                ) { mut br =>
+                    let _ = hemoui_core.UiRuntime.image(
+                        mut br,
+                        441u64,
+                        badge_image,
+                        styles.image_badge,
+                        hemoui_core.LayoutSpec.fixed(28.0, 28.0),
+                        1.0,
+                    )
+                    let _ = hemoui_core.UiRuntime.label(
+                        mut br,
+                        442u64,
+                        "Offline RGBA8",
+                        styles.body_text,
+                        hemoui_core.LayoutSpec.fixed(120.0, 22.0),
+                    )
+                    let _ = hemoui_core.UiRuntime.label(
+                        mut br,
+                        443u64,
+                        "16x16 procedural badge",
+                        styles.mono_muted,
+                        hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(80.0, inner_w - 172.0), 20.0),
+                    )
+                }?
             }?
         }?
     } else {
@@ -1528,7 +1794,7 @@ priv fn render_tokens_view(
             styles.surface,
             hemoui_core.LayoutSpec.with_gap(
                 hemoui_core.LayoutSpec.with_pad(
-                    hemoui_core.LayoutSpec.fixed(content_w, 280.0),
+                    hemoui_core.LayoutSpec.fixed(content_w, 320.0),
                     hemoui_core.Edges.all(14.0),
                 ),
                 10.0,
@@ -1541,6 +1807,38 @@ priv fn render_tokens_view(
             let _ = hemoui_core.UiRuntime.label(mut typo, 308u64, "Mono 12.5px — caps: []", styles.mono_value, hemoui_core.LayoutSpec.fixed(cw, 20.0))
             swatch_row(mut typo, 320u64, "Crimson", "Primary CTA", styles.swatch_accent, cw, styles)?
             swatch_row(mut typo, 350u64, "Focus Ring", "Keyboard focus", styles.swatch_focus, cw, styles)?
+            let _ = hemoui_core.UiRuntime.row(
+                mut typo,
+                440u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(cw, 28.0), 10.0)
+                },
+            ) { mut br =>
+                let _ = hemoui_core.UiRuntime.image(
+                    mut br,
+                    441u64,
+                    badge_image,
+                    styles.image_badge,
+                    hemoui_core.LayoutSpec.fixed(24.0, 24.0),
+                    1.0,
+                )
+                let _ = hemoui_core.UiRuntime.icon(
+                    mut br,
+                    444u64,
+                    hemoui_core.IconKind.Check,
+                    styles.icon_accent,
+                    hemoui_core.LayoutSpec.fixed(18.0, 18.0),
+                )
+                let _ = hemoui_core.UiRuntime.label(
+                    mut br,
+                    442u64,
+                    "Offline 16x16 RGBA8 badge",
+                    styles.mono_muted,
+                    hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(100.0, cw - 62.0), 20.0),
+                )
+            }?
         }?
     }
 }
@@ -1573,13 +1871,30 @@ priv fn render_modal(
             10.0,
         )
         let _ = hemoui_core.UiRuntime.column(mut o, 54u64, hemoui_core.StyleId.default_id(), col_spec) { mut mc =>
-            let _ = hemoui_core.UiRuntime.label(
+            let _ = hemoui_core.UiRuntime.row(
                 mut mc,
-                51u64,
-                "Modal Dialog",
-                styles.heading,
-                hemoui_core.LayoutSpec.fixed(modal_inner, 26.0),
-            )
+                430u64,
+                hemoui_core.StyleId.default_id(),
+                hemoui_core.LayoutSpec {
+                    align: hemoui_core.ALIGN_CENTER,
+                    ..hemoui_core.LayoutSpec.with_gap(hemoui_core.LayoutSpec.fixed(modal_inner, 26.0), 8.0)
+                },
+            ) { mut mh =>
+                let _ = hemoui_core.UiRuntime.icon(
+                    mut mh,
+                    431u64,
+                    hemoui_core.IconKind.Alert,
+                    styles.icon_accent,
+                    hemoui_core.LayoutSpec.fixed(20.0, 20.0),
+                )
+                let _ = hemoui_core.UiRuntime.label(
+                    mut mh,
+                    51u64,
+                    "Modal Dialog",
+                    styles.heading,
+                    hemoui_core.LayoutSpec.fixed(hemoui_core.max_f32(160.0, modal_inner - 28.0), 26.0),
+                )
+            }?
             let _ = hemoui_core.UiRuntime.column(
                 mut mc,
                 58u64,
@@ -1663,12 +1978,13 @@ pub fn DemoApp.step(mut app: DemoApp) -> u32 needs { hemoui_core.TextEngine } fa
         }
     }
 
-    step_session(mut app.session, app.styles, mut app.state)?
+    step_session(mut app.session, app.styles, app.badge_image, mut app.state)?
 }
 
 priv fn step_session(
     mut session: hemoui_web.WebSession,
     styles: DemoStyles,
+    badge_image: hemoui_core.ImageId,
     mut st: DemoState,
 ) -> u32 needs { hemoui_core.TextEngine } fails { hemoui_core.UiError } {
     hemoui_web.WebSession.step(mut session) { mut s =>
@@ -1691,7 +2007,7 @@ priv fn step_session(
             16.0,
         )
         let _ = hemoui_core.UiRuntime.column(mut s.runtime, 1u64, styles.canvas_bg, root_spec) { mut rt =>
-            if render_header(mut rt, styles, mut st, content_w, is_wide)? {
+            if render_header(mut rt, styles, badge_image, mut st, content_w, is_wide)? {
                 state_changed = true
             }
 
@@ -1709,7 +2025,7 @@ priv fn step_session(
                         if render_left_column(mut split, styles, mut st, left_w, body_h)? {
                             state_changed = true
                         }
-                        if render_inspector_column(mut split, styles, mut st, right_w, body_h)? {
+                        if render_inspector_column(mut split, styles, badge_image, mut st, right_w, body_h)? {
                             state_changed = true
                         }
                     }?
@@ -1719,7 +2035,7 @@ priv fn step_session(
                     }
                 }
             } else {
-                render_tokens_view(mut rt, styles, st.dark_mode, content_w, body_h, is_wide)?
+                render_tokens_view(mut rt, styles, badge_image, st.dark_mode, content_w, body_h, is_wide)?
             }
 
             if st.modal_open {
