@@ -1,0 +1,210 @@
+namespace bloodui_core
+
+/// Optional visual overrides for one interaction state slot (`base`, `hover`, `active`,
+/// `focus_visible`, `disabled`). Supports full background, foreground/text color (`hover_color`),
+/// border color & width (`hover_border`), corner radius, shadow, and opacity.
+@derive(Copy, Eq)
+pub struct StateSlot {
+    pub has_bg: bool
+    pub bg: Color
+    pub has_fg: bool
+    pub fg: Color
+    pub has_border_color: bool
+    pub border_color: Color
+    pub has_border_width: bool
+    pub border_width: f32
+    pub has_radius: bool
+    pub radius: f32
+    pub has_opacity: bool
+    pub opacity: f32
+    pub has_shadow: bool
+    pub shadow_color: Color
+    pub shadow_blur: f32
+    pub shadow_y: f32
+}
+
+pub fn StateSlot.empty() -> StateSlot {
+    StateSlot {
+        has_bg: false,
+        bg: Color.transparent(),
+        has_fg: false,
+        fg: Color.black(),
+        has_border_color: false,
+        border_color: Color.transparent(),
+        has_border_width: false,
+        border_width: 0.0,
+        has_radius: false,
+        radius: 0.0,
+        has_opacity: false,
+        opacity: 1.0,
+        has_shadow: false,
+        shadow_color: Color.transparent(),
+        shadow_blur: 0.0,
+        shadow_y: 0.0,
+    }
+}
+
+pub fn StateSlot.with_bg(s: StateSlot, c: Color) -> StateSlot {
+    StateSlot { has_bg: true, bg: c, ..s }
+}
+
+pub fn StateSlot.with_fg(s: StateSlot, c: Color) -> StateSlot {
+    StateSlot { has_fg: true, fg: c, ..s }
+}
+
+pub fn StateSlot.with_border(s: StateSlot, c: Color, width: f32) -> StateSlot {
+    StateSlot { has_border_color: true, border_color: c, has_border_width: true, border_width: width, ..s }
+}
+
+pub fn StateSlot.with_radius(s: StateSlot, r: f32) -> StateSlot {
+    StateSlot { has_radius: true, radius: r, ..s }
+}
+
+pub fn StateSlot.with_opacity(s: StateSlot, o: f32) -> StateSlot {
+    StateSlot { has_opacity: true, opacity: clamp_f32(o, 0.0, 1.0), ..s }
+}
+
+pub fn StateSlot.with_shadow(s: StateSlot, c: Color, blur: f32, offset_y: f32) -> StateSlot {
+    StateSlot { has_shadow: true, shadow_color: c, shadow_blur: blur, shadow_y: offset_y, ..s }
+}
+
+/// Complete interactive style definition stored persistently in `StyleSheet`.
+@derive(Eq)
+pub struct StyleRule {
+    pub base: StateSlot
+    pub hover: StateSlot
+    pub active: StateSlot
+    pub focus_visible: StateSlot
+    pub disabled: StateSlot
+}
+
+pub fn StyleRule.plain(bg: Color, fg: Color) -> StyleRule {
+    let base = StateSlot.with_fg(StateSlot.with_bg(StateSlot.empty(), bg), fg)
+    StyleRule {
+        base: base,
+        hover: StateSlot.empty(),
+        active: StateSlot.empty(),
+        focus_visible: StateSlot.empty(),
+        disabled: StateSlot.empty(),
+    }
+}
+
+/// Live interaction state used when resolving a `StyleRule`.
+@derive(Copy, Eq)
+pub struct InteractionFlags {
+    pub hovered: bool
+    pub active: bool
+    pub focus_visible: bool
+    pub disabled: bool
+}
+
+pub fn InteractionFlags.none() -> InteractionFlags {
+    InteractionFlags { hovered: false, active: false, focus_visible: false, disabled: false }
+}
+
+/// Final resolved paint properties for a node on a given frame.
+@derive(Copy, Eq)
+pub struct ResolvedStyle {
+    pub bg: Color
+    pub fg: Color
+    pub border_color: Color
+    pub border_width: f32
+    pub radius: f32
+    pub opacity: f32
+    pub has_shadow: bool
+    pub shadow_color: Color
+    pub shadow_blur: f32
+    pub shadow_y: f32
+}
+
+priv fn apply_slot(cur: ResolvedStyle, slot: StateSlot) -> ResolvedStyle {
+    ResolvedStyle {
+        bg: if slot.has_bg { slot.bg } else { cur.bg },
+        fg: if slot.has_fg { slot.fg } else { cur.fg },
+        border_color: if slot.has_border_color { slot.border_color } else { cur.border_color },
+        border_width: if slot.has_border_width { slot.border_width } else { cur.border_width },
+        radius: if slot.has_radius { slot.radius } else { cur.radius },
+        opacity: if slot.has_opacity { slot.opacity } else { cur.opacity },
+        has_shadow: if slot.has_shadow { true } else { cur.has_shadow },
+        shadow_color: if slot.has_shadow { slot.shadow_color } else { cur.shadow_color },
+        shadow_blur: if slot.has_shadow { slot.shadow_blur } else { cur.shadow_blur },
+        shadow_y: if slot.has_shadow { slot.shadow_y } else { cur.shadow_y },
+    }
+}
+
+/// Resolves `rule` against `flags` in cascade order: `base -> hover -> active -> focus_visible -> disabled`.
+pub fn resolve_rule(rule: StyleRule, flags: InteractionFlags) -> ResolvedStyle {
+    let init = ResolvedStyle {
+        bg: Color.transparent(),
+        fg: Color.black(),
+        border_color: Color.transparent(),
+        border_width: 0.0,
+        radius: 0.0,
+        opacity: 1.0,
+        has_shadow: false,
+        shadow_color: Color.transparent(),
+        shadow_blur: 0.0,
+        shadow_y: 0.0,
+    }
+    let out = apply_slot(init, rule.base)
+    if flags.disabled {
+        out = apply_slot(out, rule.disabled)
+    } else {
+        if flags.hovered {
+            out = apply_slot(out, rule.hover)
+        }
+        if flags.active {
+            out = apply_slot(out, rule.active)
+        }
+        if flags.focus_visible {
+            out = apply_slot(out, rule.focus_visible)
+        }
+    }
+    if out.opacity < 1.0 {
+        out = ResolvedStyle {
+            bg: Color.with_opacity(out.bg, out.opacity),
+            fg: Color.with_opacity(out.fg, out.opacity),
+            border_color: Color.with_opacity(out.border_color, out.opacity),
+            shadow_color: Color.with_opacity(out.shadow_color, out.opacity),
+            ..out
+        }
+    }
+    out
+}
+
+/// Persistent style arena handing out stable `StyleId`s that outlive individual frames.
+pub struct StyleSheet {
+    priv rules: Vec<StyleRule>
+}
+
+pub fn StyleSheet.new() -> StyleSheet {
+    let sheet = StyleSheet { rules: Vec.with_capacity<StyleRule>(32) }
+    sheet.rules.push(StyleRule.plain(Color.transparent(), Color.black()))
+    sheet
+}
+
+pub fn StyleSheet.len(sheet: StyleSheet) -> u64 {
+    sheet.rules.len()
+}
+
+pub fn StyleSheet.insert(mut sheet: StyleSheet, move rule: StyleRule) -> StyleId {
+    let idx = sheet.rules.len().to_u32()
+    sheet.rules.push(move rule)
+    StyleId { index: idx }
+}
+
+pub fn StyleSheet.update(mut sheet: StyleSheet, id: StyleId, move rule: StyleRule) fails { UiError } {
+    let idx = id.index.to_u64()
+    if idx >= sheet.rules.len() {
+        fail UiError.InvalidStyle
+    }
+    sheet.rules[idx] = rule
+}
+
+pub fn StyleSheet.resolve(sheet: StyleSheet, id: StyleId, flags: InteractionFlags) -> ResolvedStyle {
+    let idx = id.index.to_u64()
+    if idx < sheet.rules.len() {
+        return resolve_rule(sheet.rules[idx], flags)
+    }
+    resolve_rule(sheet.rules[0], flags)
+}

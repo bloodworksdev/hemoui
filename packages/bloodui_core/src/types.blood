@@ -1,0 +1,223 @@
+namespace bloodui_core
+
+/// Recoverable core UI errors.
+@derive(Copy, Eq)
+pub enum UiError {
+    InvalidNode
+    InvalidStyle
+    InvalidWindow
+    ContainerUnderflow
+}
+
+/// Stable identifier for an OS or virtual window in multi-window UI frames.
+@derive(Copy, Eq, Ord, Hash)
+pub struct WindowId {
+    pub raw: u32
+}
+
+pub fn WindowId.primary() -> WindowId {
+    WindowId { raw: 1u32 }
+}
+
+/// Generational handle into `SlabArena`. Stale IDs after node recycling fail `is_alive`.
+@derive(Copy, Eq, Ord, Hash)
+pub struct NodeId {
+    pub index: u32
+    pub generation: u32
+}
+
+pub const NODE_NONE_INDEX: u32 = 4294967295u32
+
+pub fn NodeId.none() -> NodeId {
+    NodeId { index: NODE_NONE_INDEX, generation: 0u32 }
+}
+
+pub fn NodeId.is_none(id: NodeId) -> bool {
+    id.index == NODE_NONE_INDEX
+}
+
+pub fn NodeId.is_some(id: NodeId) -> bool {
+    id.index != NODE_NONE_INDEX
+}
+
+/// Persistent handle into `StyleSheet` (never expires across frames).
+@derive(Copy, Eq, Ord, Hash)
+pub struct StyleId {
+    pub index: u32
+}
+
+pub fn StyleId.default_id() -> StyleId {
+    StyleId { index: 0u32 }
+}
+
+/// Encoded sRGB RGBA8 color. Blending operates explicitly in sRGB to avoid washed-out ramps.
+@derive(Copy, Eq, Hash)
+pub struct Color {
+    pub r: u8
+    pub g: u8
+    pub b: u8
+    pub a: u8
+}
+
+pub fn Color.rgb(r: u8, g: u8, b: u8) -> Color {
+    Color { r: r, g: g, b: b, a: 255u8 }
+}
+
+pub fn Color.rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color { r: r, g: g, b: b, a: a }
+}
+
+pub fn Color.transparent() -> Color {
+    Color { r: 0u8, g: 0u8, b: 0u8, a: 0u8 }
+}
+
+pub fn Color.white() -> Color {
+    Color { r: 255u8, g: 255u8, b: 255u8, a: 255u8 }
+}
+
+pub fn Color.black() -> Color {
+    Color { r: 0u8, g: 0u8, b: 0u8, a: 255u8 }
+}
+
+pub fn Color.with_opacity(c: Color, opacity: f32) -> Color {
+    let clamped = clamp_f32(opacity, 0.0, 1.0)
+    let scaled = (c.a.to_f64() * clamped.to_f64() + 0.5).to_u64()
+    let a = if scaled > 255u64 { 255u8 } else { scaled.to_u8() }
+    Color { r: c.r, g: c.g, b: c.b, a: a }
+}
+
+/// Interpolates two encoded sRGB colors directly in sRGB space (`t` clamped to `[0.0, 1.0]`).
+pub fn Color.lerp_srgb(a: Color, b: Color, t: f32) -> Color {
+    let k = clamp_f32(t, 0.0, 1.0).to_f64()
+    let inv = 1.0 - k
+    Color {
+        r: clamp_u8(a.r.to_f64() * inv + b.r.to_f64() * k + 0.5),
+        g: clamp_u8(a.g.to_f64() * inv + b.g.to_f64() * k + 0.5),
+        b: clamp_u8(a.b.to_f64() * inv + b.b.to_f64() * k + 0.5),
+        a: clamp_u8(a.a.to_f64() * inv + b.a.to_f64() * k + 0.5),
+    }
+}
+
+/// Alpha-composites `fg` over `bg` in encoded sRGB space.
+pub fn Color.blend_over_srgb(bg: Color, fg: Color) -> Color {
+    if fg.a == 255u8 { return fg }
+    if fg.a == 0u8 { return bg }
+    let alpha = fg.a.to_f64() / 255.0
+    let inv = 1.0 - alpha
+    let out_a = alpha + (bg.a.to_f64() / 255.0) * inv
+    Color {
+        r: clamp_u8(fg.r.to_f64() * alpha + bg.r.to_f64() * inv + 0.5),
+        g: clamp_u8(fg.g.to_f64() * alpha + bg.g.to_f64() * inv + 0.5),
+        b: clamp_u8(fg.b.to_f64() * alpha + bg.b.to_f64() * inv + 0.5),
+        a: clamp_u8(out_a * 255.0 + 0.5),
+    }
+}
+
+priv fn clamp_u8(v: f64) -> u8 {
+    if v <= 0.0 { return 0u8 }
+    if v >= 255.0 { return 255u8 }
+    v.to_u64().to_u8()
+}
+
+pub fn clamp_f32(v: f32, lo: f32, hi: f32) -> f32 {
+    if v < lo { return lo }
+    if v > hi { return hi }
+    v
+}
+
+pub fn max_f32(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+pub fn min_f32(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
+@derive(Copy, Eq)
+pub struct Point {
+    pub x: f32
+    pub y: f32
+}
+
+pub fn Point.zero() -> Point {
+    Point { x: 0.0, y: 0.0 }
+}
+
+@derive(Copy, Eq)
+pub struct Size {
+    pub w: f32
+    pub h: f32
+}
+
+pub fn Size.zero() -> Size {
+    Size { w: 0.0, h: 0.0 }
+}
+
+@derive(Copy, Eq)
+pub struct Edges {
+    pub top: f32
+    pub right: f32
+    pub bottom: f32
+    pub left: f32
+}
+
+pub fn Edges.zero() -> Edges {
+    Edges { top: 0.0, right: 0.0, bottom: 0.0, left: 0.0 }
+}
+
+pub fn Edges.all(v: f32) -> Edges {
+    Edges { top: v, right: v, bottom: v, left: v }
+}
+
+pub fn Edges.xy(x: f32, y: f32) -> Edges {
+    Edges { top: y, right: x, bottom: y, left: x }
+}
+
+@derive(Copy, Eq)
+pub struct Rect {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn Rect.zero() -> Rect {
+    Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+}
+
+pub fn Rect.contains(r: Rect, p: Point) -> bool {
+    r.w > 0.0
+        && r.h > 0.0
+        && p.x >= r.x
+        && p.x < r.x + r.w
+        && p.y >= r.y
+        && p.y < r.y + r.h
+}
+
+pub fn Rect.inset(r: Rect, e: Edges) -> Rect {
+    let nw = max_f32(0.0, r.w - e.left - e.right)
+    let nh = max_f32(0.0, r.h - e.top - e.bottom)
+    Rect { x: r.x + e.left, y: r.y + e.top, w: nw, h: nh }
+}
+
+/// Deterministic FNV-1a 64-bit hash used for hierarchical stable `NodeId` keys (zero allocation).
+@overflow(wrap)
+pub fn key_hash_str(seed: u64, key: str) -> u64 {
+    let h = if seed == 0u64 { 14695981039346656037u64 } else { seed }
+    for i in 0..key.len() {
+        h = (h ^ key.byte(i).to_u64()) * 1099511628211u64
+    }
+    h
+}
+
+/// Mixes a numeric sub-key into a parent hash without allocating strings.
+@overflow(wrap)
+pub fn key_hash_u64(seed: u64, key: u64) -> u64 {
+    let h = if seed == 0u64 { 14695981039346656037u64 } else { seed }
+    let x = key
+    for _ in 0..8 {
+        h = (h ^ (x & 255u64)) * 1099511628211u64
+        x = x >> 8u64
+    }
+    h
+}

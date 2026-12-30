@@ -1,0 +1,499 @@
+namespace bloodui_core
+
+priv fn build_steady_frame(
+    mut rt: UiRuntime,
+    btn_style: StyleId,
+    lbl_style: StyleId,
+    inp_style: StyleId,
+) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut rt, WindowId.primary(), Size { w: 800.0, h: 600.0 })
+    let _ = UiRuntime.column(mut rt, 10u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.with_pad(LayoutSpec.auto(), Edges.all(16.0)), 8.0)) { mut u =>
+        let _ = UiRuntime.label(mut u, 11u64, "Dashboard", lbl_style, LayoutSpec.fixed(200.0, 24.0))
+        let _ = UiRuntime.row(mut u, 12u64, StyleId.default_id(), LayoutSpec.with_gap(LayoutSpec.fixed(400.0, 40.0), 12.0)) { mut r =>
+            let _ = UiRuntime.button(mut r, 13u64, "Save", btn_style, LayoutSpec.fixed(100.0, 36.0), false)
+            let _ = UiRuntime.button(mut r, 14u64, "Cancel", btn_style, LayoutSpec.fixed(100.0, 36.0), false)
+        }?
+        let _ = UiRuntime.text_input(mut u, 15u64, "Search...", inp_style, LayoutSpec.fixed(260.0, 32.0), false)
+    }?
+    UiRuntime.end_frame(mut rt)?
+}
+
+@budget(max_heap_allocs: 0)
+priv fn run_zero_alloc_steady_frame(
+    mut rt: UiRuntime,
+    btn_style: StyleId,
+    lbl_style: StyleId,
+    inp_style: StyleId,
+) needs { TextEngine } fails { UiError } {
+    build_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
+}
+
+test "persistent StyleSheet supports hover_color, hover_border, active, focus_visible, disabled, and sRGB blending" {
+    let sheet = StyleSheet.new()
+    let base_slot = StateSlot.with_radius(
+        StateSlot.with_border(
+            StateSlot.with_fg(
+                StateSlot.with_bg(StateSlot.empty(), Color.rgb(30u8, 30u8, 40u8)),
+                Color.rgb(220u8, 220u8, 220u8),
+            ),
+            Color.rgb(80u8, 80u8, 90u8),
+            1.0,
+        ),
+        6.0,
+    )
+    let hover_slot = StateSlot.with_border(
+        StateSlot.with_fg(
+            StateSlot.with_bg(StateSlot.empty(), Color.rgb(50u8, 55u8, 70u8)),
+            Color.rgb(255u8, 255u8, 255u8),
+        ),
+        Color.rgb(120u8, 180u8, 255u8),
+        2.0,
+    )
+    let active_slot = StateSlot.with_bg(StateSlot.empty(), Color.rgb(20u8, 90u8, 200u8))
+    let focus_slot = StateSlot.with_border(StateSlot.empty(), Color.rgb(255u8, 200u8, 0u8), 3.0)
+    let disabled_slot = StateSlot.with_opacity(StateSlot.empty(), 0.5)
+
+    let id = StyleSheet.insert(mut sheet, move StyleRule {
+        base: base_slot,
+        hover: hover_slot,
+        active: active_slot,
+        focus_visible: focus_slot,
+        disabled: disabled_slot,
+    })
+
+    let r_base = StyleSheet.resolve(sheet, id, InteractionFlags.none())
+    assert r_base.fg == Color.rgb(220u8, 220u8, 220u8)
+    assert r_base.border_width == 1.0
+
+    let r_hover = StyleSheet.resolve(sheet, id, InteractionFlags { hovered: true, ..InteractionFlags.none() })
+    assert r_hover.fg == Color.rgb(255u8, 255u8, 255u8)
+    assert r_hover.border_color == Color.rgb(120u8, 180u8, 255u8)
+    assert r_hover.border_width == 2.0
+
+    let r_active_focus = StyleSheet.resolve(sheet, id, InteractionFlags {
+        hovered: true,
+        active: true,
+        focus_visible: true,
+        disabled: false,
+    })
+    assert r_active_focus.bg == Color.rgb(20u8, 90u8, 200u8)
+    assert r_active_focus.border_color == Color.rgb(255u8, 200u8, 0u8)
+    assert r_active_focus.border_width == 3.0
+
+    let r_dis = StyleSheet.resolve(sheet, id, InteractionFlags {
+        hovered: true,
+        active: false,
+        focus_visible: false,
+        disabled: true,
+    })
+    assert r_dis.fg.a == 128u8
+    assert r_dis.bg.r == 30u8
+
+    // Explicit sRGB lerp and alpha composite
+    let mid = Color.lerp_srgb(Color.rgb(0u8, 0u8, 0u8), Color.rgb(200u8, 100u8, 50u8), 0.5)
+    assert mid.r == 100u8
+    assert mid.g == 50u8
+    assert mid.b == 25u8
+    let blended = Color.blend_over_srgb(Color.rgb(0u8, 0u8, 0u8), Color.rgba(255u8, 0u8, 0u8, 128u8))
+    assert blended.r >= 127u8 && blended.r <= 129u8
+}
+
+test "generational SlabArena recycles slots and invalidates stale NodeIds" {
+    let arena = SlabArena.new()
+    let n1 = SlabArena.alloc(mut arena, KIND_BUTTON, WindowId.primary(), 101u64, StyleId.default_id(), LayoutSpec.auto(), 1u64)
+    assert SlabArena.is_alive(arena, n1)
+    assert arena.live_count == 1
+    assert SlabArena.free_slot(mut arena, n1)
+    assert !SlabArena.is_alive(arena, n1)
+    assert arena.live_count == 0
+
+    let n2 = SlabArena.alloc(mut arena, KIND_BUTTON, WindowId.primary(), 202u64, StyleId.default_id(), LayoutSpec.auto(), 2u64)
+    assert n2.index == n1.index
+    assert n2.generation == n1.generation + 1u32
+    assert SlabArena.is_alive(arena, n2)
+    assert !SlabArena.is_alive(arena, n1)
+}
+
+priv fn build_mouse_scroll_frame(mut r: UiRuntime, btn_style: StyleId) -> (Response, Response) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut r, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+    let btn_resp = UiRuntime.button(mut r, 1u64, "Action", btn_style, LayoutSpec.fixed(120.0, 40.0), false)
+    let sv_resp = UiRuntime.scroll_view(mut r, 2u64, StyleId.default_id(), LayoutSpec.fixed(200.0, 100.0)) { mut s =>
+        let _ = UiRuntime.label(mut s, 3u64, "WideTall", StyleId.default_id(), LayoutSpec.fixed(500.0, 400.0))
+    }?
+    UiRuntime.end_frame(mut r)?
+    (btn_resp, sv_resp)
+}
+
+priv fn step_keyboard_frame(mut r: UiRuntime) -> (Response, Response) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut r, WindowId.primary(), Size { w: 400.0, h: 200.0 })
+    let inp = UiRuntime.text_input(mut r, 10u64, "Type...", StyleId.default_id(), LayoutSpec.fixed(200.0, 32.0), false)
+    let btn = UiRuntime.button(mut r, 20u64, "Go", StyleId.default_id(), LayoutSpec.fixed(80.0, 32.0), false)
+    UiRuntime.end_frame(mut r)?
+    (inp, btn)
+}
+
+priv fn draw_overlay_frame(mut r: UiRuntime, open: bool) -> (Response, Option<Response>) needs { TextEngine } fails { UiError } {
+    let _ = UiRuntime.begin_frame(mut r, WindowId.primary(), Size { w: 400.0, h: 300.0 })
+    let under = UiRuntime.button(mut r, 1u64, "Underneath", StyleId.default_id(), LayoutSpec.fixed(120.0, 40.0), false)
+    let modal_opt: Option<Response> = if open {
+        let ov = UiRuntime.overlay(mut r, 2u64, OverlayOptions.modal(100), StyleId.default_id(), LayoutSpec.fixed(100.0, 80.0)) { mut o =>
+            let _ = UiRuntime.button(mut o, 3u64, "ModalOk", StyleId.default_id(), LayoutSpec.fixed(80.0, 32.0), false)
+        }?
+        .Some(ov)
+    } else {
+        .None
+    }
+    UiRuntime.end_frame(mut r)?
+    (under, modal_opt)
+}
+
+test "multi-button mouse clicks (L/M/R), hover style resolution, and 2D scroll routing" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.new()
+        let btn_style = StyleSheet.insert(mut rt.styles, move StyleRule {
+            base: StateSlot.with_fg(StateSlot.with_bg(StateSlot.empty(), Color.rgb(40u8, 40u8, 40u8)), Color.rgb(200u8, 200u8, 200u8)),
+            hover: StateSlot.with_border(StateSlot.with_fg(StateSlot.empty(), Color.rgb(255u8, 255u8, 0u8)), Color.rgb(0u8, 255u8, 0u8), 2.0),
+            active: StateSlot.empty(),
+            focus_visible: StateSlot.empty(),
+            disabled: StateSlot.empty(),
+        })
+
+        // Frame 1: establish layout
+        let _ = build_mouse_scroll_frame(mut rt, btn_style)?
+        assert UiRuntime.layout_pass_count(rt) == 1
+
+        // Hover over button -> verify hover_color + hover_border appear in RenderList
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerMove {
+            window: WindowId.primary(),
+            pos: Point { x: 20.0, y: 20.0 },
+            mods: Modifiers.none(),
+        })
+        let (b2, _) = build_mouse_scroll_frame(mut rt, btn_style)?
+        assert b2.hovered
+        // Second identical layout skips layout pass cleanly
+        assert UiRuntime.layout_pass_count(rt) == 1
+        let saw_hover_border = false
+        let saw_hover_text = false
+        for i in 0..rt.render_list.ops.len() {
+            match rt.render_list.ops[i] {
+                .StrokeRect { color, width, .. } => {
+                    if color == Color.rgb(0u8, 255u8, 0u8) && width == 2.0 { saw_hover_border = true }
+                },
+                .DrawText { color, .. } => {
+                    if color == Color.rgb(255u8, 255u8, 0u8) { saw_hover_text = true }
+                },
+                _ => {},
+            }
+        }
+        assert saw_hover_border
+        assert saw_hover_text
+
+        // Right-click on button
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerDown {
+            window: WindowId.primary(),
+            pos: Point { x: 20.0, y: 20.0 },
+            button: .Right,
+            click_count: 1u8,
+            mods: Modifiers.none(),
+        })
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerUp {
+            window: WindowId.primary(),
+            pos: Point { x: 20.0, y: 20.0 },
+            button: .Right,
+            mods: Modifiers.none(),
+        })
+        let (b3, _) = build_mouse_scroll_frame(mut rt, btn_style)?
+        assert b3.right_clicked
+        assert !b3.clicked
+        assert !b3.middle_clicked
+
+        // Middle-click on button
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerDown {
+            window: WindowId.primary(),
+            pos: Point { x: 20.0, y: 20.0 },
+            button: .Middle,
+            click_count: 1u8,
+            mods: Modifiers.none(),
+        })
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.PointerUp {
+            window: WindowId.primary(),
+            pos: Point { x: 20.0, y: 20.0 },
+            button: .Middle,
+            mods: Modifiers.none(),
+        })
+        let (b4, _) = build_mouse_scroll_frame(mut rt, btn_style)?
+        assert b4.middle_clicked
+
+        // 2D Scroll (dx + dy) on ScrollView (located below button: y in 40..140)
+        let scroll_out = UiRuntime.dispatch_event(mut rt, HostEvent.Scroll {
+            window: WindowId.primary(),
+            pos: Point { x: 50.0, y: 60.0 },
+            dx: 45.0,
+            dy: 80.0,
+            mods: Modifiers.none(),
+        })
+        assert scroll_out.consumed
+        let (_, sv_after) = build_mouse_scroll_frame(mut rt, btn_style)?
+        assert sv_after.scroll_dx == 45.0
+        assert sv_after.scroll_dy == 80.0
+        let sv_box = SlabArena.get_box(rt.arena, sv_after.id.index.to_u64())
+        assert sv_box.scroll_x == 45.0
+        assert sv_box.scroll_y == 80.0
+    }
+}
+
+test "4-stage focus-first keyboard priority: IME > TextInput > Escape/Tab > global shortcuts" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.new()
+        // Global shortcut 's' (not overriding text input) and Ctrl+S (overriding text input)
+        UiRuntime.register_shortcut(mut rt, Shortcut {
+            id: 1u32,
+            key: 115u32, // 's'
+            mods: Modifiers.none(),
+            override_text_input: false,
+        })
+        UiRuntime.register_shortcut(mut rt, Shortcut {
+            id: 2u32,
+            key: 115u32, // 's'
+            mods: Modifiers.ctrl_only(),
+            override_text_input: true,
+        })
+
+        let (inp0, btn0) = step_keyboard_frame(mut rt)?
+
+        // 1. Unfocused 's' fires global shortcut #1
+        let o_global = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 115u32 },
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert o_global.fired_shortcut == .Some(1u32)
+
+        // 2. Tab focuses TextInput
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Tab,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert rt.focused == inp0.id
+
+        // 3. Typing 's' inside focused TextInput inserts 's' and MUST NOT fire shortcut #1
+        let o_type = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 115u32 },
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert o_type.consumed
+        assert o_type.fired_shortcut.is_none()
+        assert UiRuntime.text_value_of(rt, inp0.id) == "s"
+
+        // 4. Ctrl+S (override_text_input: true) DOES fire shortcut #2 while focused in TextInput
+        let o_save = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 115u32 },
+            mods: Modifiers.ctrl_only(),
+            repeat: false,
+        })
+        assert o_save.fired_shortcut == .Some(2u32)
+
+        // 5. Active IME preedit suppresses raw keys until commit
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.ImePreedit {
+            window: WindowId.primary(),
+            text: "にほん",
+            cursor_byte: 9u64,
+        })
+        assert rt.ime_active
+        let o_during_ime = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Character { ch: 115u32 },
+            mods: Modifiers.ctrl_only(),
+            repeat: false,
+        })
+        assert o_during_ime.consumed
+        assert o_during_ime.fired_shortcut.is_none()
+
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.ImeCommit {
+            window: WindowId.primary(),
+            text: "日本",
+        })
+        assert !rt.ime_active
+        assert UiRuntime.text_value_of(rt, inp0.id) == "s日本"
+
+        // 6. Backspace removes whole multi-byte UTF-8 char cleanly
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Backspace,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert UiRuntime.text_value_of(rt, inp0.id) == "s日"
+
+        // 7. Tab cycles focus from TextInput -> Button
+        let _ = UiRuntime.dispatch_event(mut rt, HostEvent.KeyDown {
+            window: WindowId.primary(),
+            key: .Tab,
+            mods: Modifiers.none(),
+            repeat: false,
+        })
+        assert rt.focused == btn0.id
+    }
+}
+
+test "overlays block underlying input, support backdrop/Escape dismiss, and emit minimal A11yDeltas" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.new()
+        let show_modal = true
+
+        // Frame 1: initial A11y Upserts
+        let _ = draw_overlay_frame(mut rt, show_modal)?
+        assert !rt.a11y_deltas.is_empty()
+
+        // Frame 2 unchanged: 0 A11y deltas
+        let _ = draw_overlay_frame(mut rt, show_modal)?
+        assert rt.a11y_deltas.is_empty()
+
+        // Clicking outside modal bounds (x=350, y=250) dismisses modal and blocks underlying click
+        let out = UiRuntime.dispatch_event(mut rt, HostEvent.PointerDown {
+            window: WindowId.primary(),
+            pos: Point { x: 350.0, y: 250.0 },
+            button: .Left,
+            click_count: 1u8,
+            mods: Modifiers.none(),
+        })
+        assert out.dismissed_overlay.is_some()
+        let (under2, modal2) = draw_overlay_frame(mut rt, true)?
+        assert !under2.clicked
+        if modal2 is .Some(m) {
+            assert m.dismissed
+        } else {
+            assert false
+        }
+
+        // Closing modal recycles overlay nodes and emits A11yDelta.Remove
+        let _ = draw_overlay_frame(mut rt, false)?
+        let saw_remove = false
+        for i in 0..rt.a11y_deltas.len() {
+            if rt.a11y_deltas[i] is .Remove { .. } {
+                saw_remove = true
+            }
+        }
+        assert saw_remove
+    }
+}
+
+test "multi-window trees and non-blocking HostCmd wire contract" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.new()
+        let win1 = WindowId { raw: 1u32 }
+        let win2 = WindowId { raw: 2u32 }
+
+        let _ = UiRuntime.begin_frame(mut rt, win1, Size { w: 640.0, h: 480.0 })
+        let b1 = UiRuntime.button(mut rt, 1u64, "Main", StyleId.default_id(), LayoutSpec.fixed(100.0, 32.0), false)
+        UiRuntime.end_frame(mut rt)?
+
+        let _ = UiRuntime.begin_frame(mut rt, win2, Size { w: 320.0, h: 240.0 })
+        let b2 = UiRuntime.button(mut rt, 1u64, "Tool", StyleId.default_id(), LayoutSpec.fixed(100.0, 32.0), false)
+        UiRuntime.end_frame(mut rt)?
+
+        assert rt.windows.len() == 2
+        assert b1.id != b2.id
+        assert SlabArena.is_alive(rt.arena, b1.id)
+        assert SlabArena.is_alive(rt.arena, b2.id)
+
+        UiRuntime.request_http(mut rt, 42u64, "GET", "https://api.example/data")
+        UiRuntime.set_timer(mut rt, 7u64, 250u64)
+        assert rt.pending_cmds.len() == 2
+    }
+}
+
+test "steady-state frame allocates zero heap memory (@budget max_heap_allocs: 0)" {
+    provide { TextEngine.Fixed } {
+        let rt = UiRuntime.with_capacity(64)
+        let btn_style = StyleSheet.insert(mut rt.styles, move StyleRule.plain(Color.rgb(30u8, 120u8, 220u8), Color.white()))
+        let lbl_style = StyleSheet.insert(mut rt.styles, move StyleRule.plain(Color.transparent(), Color.white()))
+        let inp_style = StyleSheet.insert(mut rt.styles, move StyleRule.plain(Color.rgb(20u8, 20u8, 25u8), Color.white()))
+
+        // Warm-up frames allocate initial retained slots & scratch capacities
+        build_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
+        build_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
+
+        // Steady-state frame MUST perform 0 heap allocations
+        run_zero_alloc_steady_frame(mut rt, btn_style, lbl_style, inp_style)?
+        assert !rt.render_list.ops.is_empty()
+        assert rt.a11y_deltas.is_empty()
+    }
+}
+
+test "pkg/verify property test: SlabArena generational handle integrity" {
+    verify.property(seed: 2026, trials: 100) { mut t =>
+        let arena = SlabArena.with_capacity(16)
+        let live: Vec<NodeId> = []
+        let dead: Vec<NodeId> = []
+        let steps = t.uint_span(4, 20)
+        for s in 0..steps {
+            let op = t.pick(3)
+            if op == 0 || live.is_empty() {
+                let id = SlabArena.alloc(
+                    mut arena,
+                    KIND_BUTTON,
+                    WindowId.primary(),
+                    (s + 1) * 17,
+                    StyleId.default_id(),
+                    LayoutSpec.auto(),
+                    s + 1,
+                )
+                live.push(id)
+            } else {
+                let idx = t.pick(live.len())
+                let id = live[idx]
+                let _ = live.swap_remove(idx) catch { NotFound => id }
+                if !SlabArena.free_slot(mut arena, id) {
+                    return false
+                }
+                dead.push(id)
+            }
+        }
+        if arena.live_count != live.len() {
+            return false
+        }
+        for i in 0..live.len() {
+            if !SlabArena.is_alive(arena, live[i]) {
+                return false
+            }
+        }
+        for i in 0..dead.len() {
+            if SlabArena.is_alive(arena, dead[i]) {
+                return false
+            }
+        }
+        true
+    }
+}
+
+test "pkg/verify property test: sRGB lerp bounds and Rect.contains consistency" {
+    verify.property(seed: 4242, trials: 150) { mut t =>
+        let r1 = t.draw<u8>()
+        let g1 = t.draw<u8>()
+        let b1 = t.draw<u8>()
+        let r2 = t.draw<u8>()
+        let g2 = t.draw<u8>()
+        let b2 = t.draw<u8>()
+        let c1 = Color.rgb(r1, g1, b1)
+        let c2 = Color.rgb(r2, g2, b2)
+        if Color.lerp_srgb(c1, c2, 0.0) != c1 { return false }
+        if Color.lerp_srgb(c1, c2, 1.0) != c2 { return false }
+
+        let x = t.uint_span(0, 500).to_f64().to_f32()
+        let y = t.uint_span(0, 500).to_f64().to_f32()
+        let w = t.uint_span(1, 200).to_f64().to_f32()
+        let h = t.uint_span(1, 200).to_f64().to_f32()
+        let rect = Rect { x: x, y: y, w: w, h: h }
+        if !Rect.contains(rect, Point { x: x, y: y }) { return false }
+        if Rect.contains(rect, Point { x: x + w, y: y }) { return false }
+        if Rect.contains(rect, Point { x: x, y: y + h }) { return false }
+        true
+    }
+}

@@ -1,0 +1,13 @@
+name: Upstream Blood Compatibility
+
+on:
+  schedule:
+    - cron: "0 12 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    uses: bloodworksdev/.github/.github/workflows/blood-upstream-watch.yml@main

@@ -1,0 +1,155 @@
+namespace bloodui_core
+
+/// Full desktop & web mouse button set (fixing single-button limitations).
+@derive(Copy, Eq)
+pub enum MouseButton {
+    Left
+    Right
+    Middle
+    X1
+    X2
+}
+
+@derive(Copy, Eq)
+pub struct Modifiers {
+    pub shift: bool
+    pub ctrl: bool
+    pub alt: bool
+    pub meta: bool
+}
+
+pub fn Modifiers.none() -> Modifiers {
+    Modifiers { shift: false, ctrl: false, alt: false, meta: false }
+}
+
+pub fn Modifiers.ctrl_only() -> Modifiers {
+    Modifiers { shift: false, ctrl: true, alt: false, meta: false }
+}
+
+@derive(Copy, Eq)
+pub enum KeyCode {
+    Character { ch: u32 }
+    Enter
+    Escape
+    Tab
+    Backspace
+    Delete
+    Left
+    Right
+    Up
+    Down
+    Home
+    End
+}
+
+/// Unified host-to-core event stream shared identically by Desktop, Web/WASM, TUI, and Mobile.
+pub enum HostEvent {
+    WindowResized { window: WindowId, size: Size, scale: f32 }
+    PointerMove { window: WindowId, pos: Point, mods: Modifiers }
+    PointerDown { window: WindowId, pos: Point, button: MouseButton, click_count: u8, mods: Modifiers }
+    PointerUp { window: WindowId, pos: Point, button: MouseButton, mods: Modifiers }
+    Scroll { window: WindowId, pos: Point, dx: f32, dy: f32, mods: Modifiers }
+    KeyDown { window: WindowId, key: KeyCode, mods: Modifiers, repeat: bool }
+    ImePreedit { window: WindowId, text: str, cursor_byte: u64 }
+    ImeCommit { window: WindowId, text: str }
+    ImeCancel { window: WindowId }
+    HttpResponse { req_id: u64, status: u32, body: Vec<u8> }
+    TimerFired { timer_id: u64 }
+}
+
+@derive(Copy, Eq)
+pub enum CursorIcon {
+    Default
+    Pointer
+    Text
+    NotAllowed
+}
+
+/// Core-to-host commands (including non-blocking HTTP & timers for single-threaded `wasm32`).
+pub enum HostCmd {
+    SetCursor { window: WindowId, cursor: CursorIcon }
+    SetClipboard { text: str }
+    SetImeArea { window: WindowId, rect: Rect }
+    HttpRequest { req_id: u64, method: str, url: str }
+    SetTimer { timer_id: u64, delay_ms: u64 }
+    RequestRedraw { window: WindowId }
+}
+
+/// Flat zero-allocation drawing primitive emitted into `RenderList.ops`.
+@derive(Copy, Eq)
+pub enum RenderOp {
+    ShadowRect { rect: Rect, color: Color, blur: f32, offset_y: f32, radius: f32 }
+    FillRect { rect: Rect, color: Color, radius: f32 }
+    StrokeRect { rect: Rect, color: Color, width: f32, radius: f32 }
+    PushClip { rect: Rect }
+    PopClip
+    DrawText { rect: Rect, text_index: u32, color: Color, align: u8 }
+}
+
+/// Flat per-window render output reused across frames via `.clear()` (zero steady-state allocs).
+pub struct RenderList {
+    pub window: WindowId
+    pub ops: Vec<RenderOp>
+    pub strings: Vec<str>
+}
+
+pub fn RenderList.with_capacity(op_cap: u64, str_cap: u64) -> RenderList {
+    RenderList {
+        window: WindowId.primary(),
+        ops: Vec.with_capacity<RenderOp>(op_cap),
+        strings: Vec.with_capacity<str>(str_cap),
+    }
+}
+
+impl std.Default for RenderList {
+    fn default() -> RenderList {
+        RenderList.with_capacity(0, 0)
+    }
+}
+
+pub fn RenderList.clear_for(mut list: RenderList, window: WindowId) {
+    list.window = window
+    list.ops.clear()
+    list.strings.clear()
+}
+
+pub const A11Y_ROLE_WINDOW: u8 = 0u8
+pub const A11Y_ROLE_GROUP: u8 = 1u8
+pub const A11Y_ROLE_LABEL: u8 = 2u8
+pub const A11Y_ROLE_BUTTON: u8 = 3u8
+pub const A11Y_ROLE_TEXT_INPUT: u8 = 4u8
+pub const A11Y_ROLE_SCROLL_AREA: u8 = 5u8
+pub const A11Y_ROLE_DIALOG: u8 = 6u8
+
+@derive(Copy, Eq)
+pub struct A11yNode {
+    pub id: NodeId
+    pub parent: NodeId
+    pub role: u8
+    pub bounds: Rect
+    pub name_index: u32
+    pub value_index: u32
+    pub focused: bool
+    pub disabled: bool
+}
+
+@derive(Copy, Eq)
+pub enum A11yDelta {
+    Upsert { node: A11yNode }
+    Remove { id: NodeId }
+    FocusChanged { id: NodeId }
+}
+
+/// Pure text measurement service decoupled from OS font stacks (`caps: []` in tests).
+pub service TextEngine {
+    fn measure(text: str, font_size: f32) -> Size
+}
+
+/// Deterministic monospace metric layer for VM tests (`0.6 * font_size` width per byte, `1.4 * font_size` height).
+pub layer TextEngine.Fixed: TextEngine {
+    fn measure(text: str, font_size: f32) -> Size {
+        let char_w = font_size * 0.6
+        let line_h = font_size * 1.4
+        Size { w: text.len().to_f64().to_f32() * char_w, h: line_h }
+    }
+}

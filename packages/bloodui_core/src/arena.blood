@@ -1,0 +1,529 @@
+namespace bloodui_core
+
+pub const KIND_ROOT: u8 = 0u8
+pub const KIND_ROW: u8 = 1u8
+pub const KIND_COLUMN: u8 = 2u8
+pub const KIND_STACK: u8 = 3u8
+pub const KIND_PANEL: u8 = 4u8
+pub const KIND_LABEL: u8 = 5u8
+pub const KIND_BUTTON: u8 = 6u8
+pub const KIND_TEXT_INPUT: u8 = 7u8
+pub const KIND_SCROLL_VIEW: u8 = 8u8
+pub const KIND_OVERLAY: u8 = 9u8
+
+pub const ALIGN_START: u8 = 0u8
+pub const ALIGN_CENTER: u8 = 1u8
+pub const ALIGN_END: u8 = 2u8
+pub const ALIGN_STRETCH: u8 = 3u8
+
+/// Layout constraints stored as an `@derive(Copy, std.SoA)` columnar table inside `SlabArena`.
+@derive(Copy, Eq, std.SoA)
+pub struct LayoutSpec {
+    pub min_w: f32
+    pub min_h: f32
+    pub max_w: f32
+    pub max_h: f32
+    pub pref_w: f32
+    pub pref_h: f32
+    pub flex_grow: f32
+    pub gap: f32
+    pub pad_top: f32
+    pub pad_right: f32
+    pub pad_bottom: f32
+    pub pad_left: f32
+    pub align: u8
+    pub clip: bool
+    pub z_index: i32
+}
+
+pub fn LayoutSpec.auto() -> LayoutSpec {
+    LayoutSpec {
+        min_w: 0.0,
+        min_h: 0.0,
+        max_w: 1000000.0,
+        max_h: 1000000.0,
+        pref_w: 0.0,
+        pref_h: 0.0,
+        flex_grow: 0.0,
+        gap: 0.0,
+        pad_top: 0.0,
+        pad_right: 0.0,
+        pad_bottom: 0.0,
+        pad_left: 0.0,
+        align: ALIGN_START,
+        clip: false,
+        z_index: 0,
+    }
+}
+
+pub fn LayoutSpec.fixed(w: f32, h: f32) -> LayoutSpec {
+    LayoutSpec {
+        pref_w: w,
+        pref_h: h,
+        min_w: w,
+        min_h: h,
+        max_w: w,
+        max_h: h,
+        ..LayoutSpec.auto()
+    }
+}
+
+pub fn LayoutSpec.with_pad(spec: LayoutSpec, pad: Edges) -> LayoutSpec {
+    LayoutSpec {
+        pad_top: pad.top,
+        pad_right: pad.right,
+        pad_bottom: pad.bottom,
+        pad_left: pad.left,
+        ..spec
+    }
+}
+
+pub fn LayoutSpec.with_gap(spec: LayoutSpec, gap: f32) -> LayoutSpec {
+    LayoutSpec { gap: gap, ..spec }
+}
+
+pub fn LayoutSpec.with_grow(spec: LayoutSpec, grow: f32) -> LayoutSpec {
+    LayoutSpec { flex_grow: grow, ..spec }
+}
+
+pub fn LayoutSpec.with_clip(spec: LayoutSpec, clip: bool) -> LayoutSpec {
+    LayoutSpec { clip: clip, ..spec }
+}
+
+pub fn LayoutSpec.with_z(spec: LayoutSpec, z: i32) -> LayoutSpec {
+    LayoutSpec { z_index: z, ..spec }
+}
+
+/// Computed layout box & scroll offset stored as an `@derive(Copy, std.SoA)` columnar table.
+@derive(Copy, Eq, std.SoA)
+pub struct LayoutBox {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+    pub content_w: f32
+    pub content_h: f32
+    pub scroll_x: f32
+    pub scroll_y: f32
+    pub dirty: bool
+}
+
+pub fn LayoutBox.zero() -> LayoutBox {
+    LayoutBox {
+        x: 0.0,
+        y: 0.0,
+        w: 0.0,
+        h: 0.0,
+        content_w: 0.0,
+        content_h: 0.0,
+        scroll_x: 0.0,
+        scroll_y: 0.0,
+        dirty: true,
+    }
+}
+
+/// Retained structural metadata stored as an `@derive(Copy, std.SoA)` columnar table.
+@derive(Copy, Eq, std.SoA)
+pub struct NodeMeta {
+    pub generation: u32
+    pub alive: bool
+    pub kind: u8
+    pub window_id: u32
+    pub parent: u32
+    pub first_child: u32
+    pub last_child: u32
+    pub next_sibling: u32
+    pub style_index: u32
+    pub key_hash: u64
+    pub focusable: bool
+    pub editable: bool
+    pub disabled: bool
+    pub blocks_input: bool
+    pub backdrop_dismiss: bool
+    pub dirty_layout: bool
+    pub dirty_paint: bool
+    pub last_seen_frame: u64
+    pub a11y_role: u8
+}
+
+pub fn NodeMeta.empty(generation: u32) -> NodeMeta {
+    NodeMeta {
+        generation: generation,
+        alive: false,
+        kind: KIND_PANEL,
+        window_id: 0u32,
+        parent: NODE_NONE_INDEX,
+        first_child: NODE_NONE_INDEX,
+        last_child: NODE_NONE_INDEX,
+        next_sibling: NODE_NONE_INDEX,
+        style_index: 0u32,
+        key_hash: 0u64,
+        focusable: false,
+        editable: false,
+        disabled: false,
+        blocks_input: false,
+        backdrop_dismiss: false,
+        dirty_layout: true,
+        dirty_paint: true,
+        last_seen_frame: 0u64,
+        a11y_role: 0u8,
+    }
+}
+
+/// Per-frame interaction flags cleared at frame start without heap allocation.
+@derive(Copy, Eq)
+pub struct NodeFrameFlags {
+    pub clicked: bool
+    pub right_clicked: bool
+    pub middle_clicked: bool
+    pub changed: bool
+    pub submitted: bool
+    pub dismissed: bool
+    pub scroll_dx: f32
+    pub scroll_dy: f32
+}
+
+pub fn NodeFrameFlags.zero() -> NodeFrameFlags {
+    NodeFrameFlags {
+        clicked: false,
+        right_clicked: false,
+        middle_clicked: false,
+        changed: false,
+        submitted: false,
+        dismissed: false,
+        scroll_dx: 0.0,
+        scroll_dy: 0.0,
+    }
+}
+
+/// Generational retained node arena backed by `@derive(Copy, std.SoA)` columnar tables.
+pub struct SlabArena {
+    pub meta: NodeMeta.SoA
+    pub spec: LayoutSpec.SoA
+    pub boxes: LayoutBox.SoA
+    pub labels: Vec<str>
+    pub text_values: Vec<str>
+    pub text_cursors: Vec<u64>
+    pub frame_flags: Vec<NodeFrameFlags>
+    priv free_slots: Vec<u32>
+    priv key_to_node: Map<u64, NodeId>
+    pub live_count: u64
+}
+
+pub fn SlabArena.with_capacity(cap: u64) -> SlabArena {
+    SlabArena {
+        meta: NodeMeta.SoA.with_capacity(cap),
+        spec: LayoutSpec.SoA.with_capacity(cap),
+        boxes: LayoutBox.SoA.with_capacity(cap),
+        labels: Vec.with_capacity<str>(cap),
+        text_values: Vec.with_capacity<str>(cap),
+        text_cursors: Vec.with_capacity<u64>(cap),
+        frame_flags: Vec.with_capacity<NodeFrameFlags>(cap),
+        free_slots: Vec.with_capacity<u32>(cap),
+        key_to_node: Map.new<u64, NodeId>(),
+        live_count: 0u64,
+    }
+}
+
+pub fn SlabArena.new() -> SlabArena {
+    SlabArena.with_capacity(64)
+}
+
+pub fn SlabArena.slot_count(arena: SlabArena) -> u64 {
+    arena.meta.len()
+}
+
+pub fn SlabArena.is_alive(arena: SlabArena, id: NodeId) -> bool {
+    if NodeId.is_none(id) { return false }
+    let idx = id.index.to_u64()
+    if idx >= arena.meta.len() { return false }
+    let m = arena.meta.get_view(idx)
+    if m is .Some(r) {
+        return r.alive && r.generation == id.generation
+    }
+    false
+}
+
+pub fn SlabArena.get_meta(arena: SlabArena, idx: u64) -> NodeMeta {
+    if arena.meta.get_view(idx) is .Some(r) {
+        return NodeMeta {
+            generation: r.generation,
+            alive: r.alive,
+            kind: r.kind,
+            window_id: r.window_id,
+            parent: r.parent,
+            first_child: r.first_child,
+            last_child: r.last_child,
+            next_sibling: r.next_sibling,
+            style_index: r.style_index,
+            key_hash: r.key_hash,
+            focusable: r.focusable,
+            editable: r.editable,
+            disabled: r.disabled,
+            blocks_input: r.blocks_input,
+            backdrop_dismiss: r.backdrop_dismiss,
+            dirty_layout: r.dirty_layout,
+            dirty_paint: r.dirty_paint,
+            last_seen_frame: r.last_seen_frame,
+            a11y_role: r.a11y_role,
+        }
+    }
+    NodeMeta.empty(0u32)
+}
+
+pub fn SlabArena.get_spec(arena: SlabArena, idx: u64) -> LayoutSpec {
+    if arena.spec.get_view(idx) is .Some(r) {
+        return LayoutSpec {
+            min_w: r.min_w,
+            min_h: r.min_h,
+            max_w: r.max_w,
+            max_h: r.max_h,
+            pref_w: r.pref_w,
+            pref_h: r.pref_h,
+            flex_grow: r.flex_grow,
+            gap: r.gap,
+            pad_top: r.pad_top,
+            pad_right: r.pad_right,
+            pad_bottom: r.pad_bottom,
+            pad_left: r.pad_left,
+            align: r.align,
+            clip: r.clip,
+            z_index: r.z_index,
+        }
+    }
+    LayoutSpec.auto()
+}
+
+pub fn SlabArena.get_box(arena: SlabArena, idx: u64) -> LayoutBox {
+    if arena.boxes.get_view(idx) is .Some(r) {
+        return LayoutBox {
+            x: r.x,
+            y: r.y,
+            w: r.w,
+            h: r.h,
+            content_w: r.content_w,
+            content_h: r.content_h,
+            scroll_x: r.scroll_x,
+            scroll_y: r.scroll_y,
+            dirty: r.dirty,
+        }
+    }
+    LayoutBox.zero()
+}
+
+pub fn SlabArena.rect_of(arena: SlabArena, id: NodeId) -> Rect {
+    if !SlabArena.is_alive(arena, id) {
+        return Rect.zero()
+    }
+    let b = SlabArena.get_box(arena, id.index.to_u64())
+    Rect { x: b.x, y: b.y, w: b.w, h: b.h }
+}
+
+pub fn SlabArena.set_meta_slot(mut arena: SlabArena, idx: u64, m: NodeMeta) -> bool {
+    arena.meta.set(idx, m) catch { NotFound => return false }
+    true
+}
+
+pub fn SlabArena.set_spec_slot(mut arena: SlabArena, idx: u64, s: LayoutSpec) -> bool {
+    arena.spec.set(idx, s) catch { NotFound => return false }
+    true
+}
+
+pub fn SlabArena.set_box_slot(mut arena: SlabArena, idx: u64, b: LayoutBox) -> bool {
+    arena.boxes.set(idx, b) catch { NotFound => return false }
+    true
+}
+
+/// Allocates or recycles a generational slot inside `SlabArena`.
+pub fn SlabArena.alloc(
+    mut arena: SlabArena,
+    kind: u8,
+    window: WindowId,
+    key_hash: u64,
+    style: StyleId,
+    spec: LayoutSpec,
+    frame: u64,
+) -> NodeId {
+    if !arena.free_slots.is_empty() {
+        let idx_u32 = arena.free_slots.pop() catch { NotFound => 0u32 }
+        let idx = idx_u32.to_u64()
+        let prev = SlabArena.get_meta(arena, idx)
+        let gen = prev.generation + 1u32
+        let next_meta = NodeMeta {
+            generation: gen,
+            alive: true,
+            kind: kind,
+            window_id: window.raw,
+            parent: NODE_NONE_INDEX,
+            first_child: NODE_NONE_INDEX,
+            last_child: NODE_NONE_INDEX,
+            next_sibling: NODE_NONE_INDEX,
+            style_index: style.index,
+            key_hash: key_hash,
+            focusable: false,
+            editable: false,
+            disabled: false,
+            blocks_input: false,
+            backdrop_dismiss: false,
+            dirty_layout: true,
+            dirty_paint: true,
+            last_seen_frame: frame,
+            a11y_role: 0u8,
+        }
+        let _ = SlabArena.set_meta_slot(mut arena, idx, next_meta)
+        let _ = SlabArena.set_spec_slot(mut arena, idx, spec)
+        let _ = SlabArena.set_box_slot(mut arena, idx, LayoutBox.zero())
+        arena.labels[idx] = ""
+        arena.text_values[idx] = ""
+        arena.text_cursors[idx] = 0u64
+        arena.frame_flags[idx] = NodeFrameFlags.zero()
+        let id = NodeId { index: idx_u32, generation: gen }
+        if key_hash != 0u64 {
+            arena.key_to_node.insert(key_hash, id)
+        }
+        arena.live_count += 1
+        return id
+    }
+
+    let idx = arena.meta.len()
+    let idx_u32 = idx.to_u32()
+    let meta = NodeMeta {
+        generation: 1u32,
+        alive: true,
+        kind: kind,
+        window_id: window.raw,
+        parent: NODE_NONE_INDEX,
+        first_child: NODE_NONE_INDEX,
+        last_child: NODE_NONE_INDEX,
+        next_sibling: NODE_NONE_INDEX,
+        style_index: style.index,
+        key_hash: key_hash,
+        focusable: false,
+        editable: false,
+        disabled: false,
+        blocks_input: false,
+        backdrop_dismiss: false,
+        dirty_layout: true,
+        dirty_paint: true,
+        last_seen_frame: frame,
+        a11y_role: 0u8,
+    }
+    arena.meta.push(meta)
+    arena.spec.push(spec)
+    arena.boxes.push(LayoutBox.zero())
+    arena.labels.push("")
+    arena.text_values.push("")
+    arena.text_cursors.push(0u64)
+    arena.frame_flags.push(NodeFrameFlags.zero())
+    let id = NodeId { index: idx_u32, generation: 1u32 }
+    if key_hash != 0u64 {
+        arena.key_to_node.insert(key_hash, id)
+    }
+    arena.live_count += 1
+    id
+}
+
+/// Looks up an existing retained node by hierarchical `key_hash`.
+pub fn SlabArena.find_by_key(arena: SlabArena, key_hash: u64) -> Option<NodeId> {
+    if key_hash == 0u64 { return .None }
+    if arena.key_to_node.lookup(key_hash) is .Some(id) {
+        if SlabArena.is_alive(arena, id) {
+            return .Some(id)
+        }
+    }
+    .None
+}
+
+/// Marks a node and its ancestor chain dirty for layout recalculation.
+pub fn SlabArena.mark_dirty_layout(mut arena: SlabArena, start_idx: u32) {
+    let cur = start_idx
+    let guard: u64 = 0
+    while cur != NODE_NONE_INDEX && guard < 1024 {
+        let idx = cur.to_u64()
+        if idx >= arena.meta.len() { break }
+        let m = SlabArena.get_meta(arena, idx)
+        if !m.alive { break }
+        if !m.dirty_layout {
+            let _ = SlabArena.set_meta_slot(mut arena, idx, NodeMeta { dirty_layout: true, dirty_paint: true, ..m })
+        }
+        cur = m.parent
+        guard += 1
+    }
+}
+
+/// Clears child links on `idx` before re-attaching retained children on the new frame.
+pub fn SlabArena.reset_children(mut arena: SlabArena, idx: u64) {
+    let m = SlabArena.get_meta(arena, idx)
+    let _ = SlabArena.set_meta_slot(mut arena, idx, NodeMeta {
+        first_child: NODE_NONE_INDEX,
+        last_child: NODE_NONE_INDEX,
+        ..m
+    })
+}
+
+/// Appends `child_idx` as the last child of `parent_idx` in O(1) with zero heap allocations.
+pub fn SlabArena.append_child(mut arena: SlabArena, parent_idx: u32, child_idx: u32) {
+    let p_i = parent_idx.to_u64()
+    let c_i = child_idx.to_u64()
+    let pm = SlabArena.get_meta(arena, p_i)
+    let cm = SlabArena.get_meta(arena, c_i)
+
+    let _ = SlabArena.set_meta_slot(mut arena, c_i, NodeMeta {
+        parent: parent_idx,
+        next_sibling: NODE_NONE_INDEX,
+        ..cm
+    })
+
+    if pm.first_child == NODE_NONE_INDEX {
+        let _ = SlabArena.set_meta_slot(mut arena, p_i, NodeMeta {
+            first_child: child_idx,
+            last_child: child_idx,
+            ..pm
+        })
+    } else {
+        let prev_last = pm.last_child.to_u64()
+        let lm = SlabArena.get_meta(arena, prev_last)
+        let _ = SlabArena.set_meta_slot(mut arena, prev_last, NodeMeta { next_sibling: child_idx, ..lm })
+        let _ = SlabArena.set_meta_slot(mut arena, p_i, NodeMeta { last_child: child_idx, ..pm })
+    }
+}
+
+/// Recycles a dead node and increments its generation on the next reuse.
+pub fn SlabArena.free_slot(mut arena: SlabArena, id: NodeId) -> bool {
+    if !SlabArena.is_alive(arena, id) { return false }
+    let idx = id.index.to_u64()
+    let m = SlabArena.get_meta(arena, idx)
+    if m.key_hash != 0u64 {
+        let _ = arena.key_to_node.remove(m.key_hash)
+    }
+    let _ = SlabArena.set_meta_slot(mut arena, idx, NodeMeta {
+        alive: false,
+        parent: NODE_NONE_INDEX,
+        first_child: NODE_NONE_INDEX,
+        last_child: NODE_NONE_INDEX,
+        next_sibling: NODE_NONE_INDEX,
+        key_hash: 0u64,
+        ..m
+    })
+    arena.free_slots.push(id.index)
+    if arena.live_count > 0 {
+        arena.live_count -= 1
+    }
+    true
+}
+
+/// Recycles any live nodes belonging to `window` that were not visited on `current_frame`.
+/// Returns how many nodes were recycled.
+pub fn SlabArena.sweep_unseen(mut arena: SlabArena, window: WindowId, current_frame: u64) -> u64 {
+    let recycled: u64 = 0
+    for i in 0..arena.meta.len() {
+        let m = SlabArena.get_meta(arena, i)
+        if m.alive && m.window_id == window.raw && m.last_seen_frame < current_frame {
+            let id = NodeId { index: i.to_u32(), generation: m.generation }
+            if SlabArena.free_slot(mut arena, id) {
+                recycled += 1
+            }
+        }
+    }
+    recycled
+}

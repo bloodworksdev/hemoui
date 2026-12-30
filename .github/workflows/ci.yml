@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  blood-ci:
+    uses: bloodworksdev/.github/.github/workflows/blood-ci.yml@main
+    with:
+      run_linux: true
+      run_macos: true
+      macos_runner: "macos-15"
+      run_windows: true
+      run_lint: true
+      run_vm_tests: true
+      vm_test_target: "bloodui_core"
