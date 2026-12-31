@@ -5,6 +5,7 @@
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-WebAssembly%20216%20KB-e11d48)](https://bloodworksdev.github.io/hemoui/)
 [![Release](https://img.shields.io/github/v/release/bloodworksdev/hemoui)](https://github.com/bloodworksdev/hemoui/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![BloodPkg](https://bloodpkg.org/badge/bloodworksdev/hemoui.svg)](https://bloodpkg.org/pkg/bloodworksdev/hemoui/)
 
 Pure-core UI foundation written in [Blood](https://github.com/anomalyco/blood) (`v0.0.28`, MIT), built for zero-friction parity across **WebAssembly (WebGPU / Canvas2D)**, **Desktop (Windows, macOS, Linux)**, **TUI**, and **Mobile**.
 
